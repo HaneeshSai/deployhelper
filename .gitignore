@@ -1,0 +1,16 @@
+agent/data/
+web/node_modules/
+web/dist/
+*.log
+/tmp
+agent/bin/
+.turbo/
+node_modules/
+.next/
+.local/
+.env
+site/public/dl/
+site/public/install.sh
+site/out/
+site/.wrangler/
+*.tsbuildinfo

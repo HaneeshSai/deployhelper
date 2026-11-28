@@ -1,0 +1,408 @@
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"log"
+	"net"
+	"net/http"
+	"net/mail"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"deployhelper/agent/internal/authdb"
+	"deployhelper/agent/internal/layout"
+)
+
+const (
+	sessionCookie = "dh_session"
+	sessionTTL    = 30 * 24 * time.Hour
+)
+
+// Config holds the settings that come from the environment.
+type Config struct {
+	AllowedOrigins []string
+	AllowSignup    bool
+	// Databases and roles the Postgres manager refuses to drop, such as the
+	// accounts database this agent itself depends on.
+	ProtectedDatabases []string
+	ProtectedRoles     []string
+	// Where the agent keeps its data and where app checkouts live.
+	Paths layout.Paths
+	// The port the panel listens on; the firewall never lets it be closed.
+	AgentPort int
+	// The Caddyfile deployhelper manages a section of, and this server's public
+	// IP when it can't be detected (set for unusual networks).
+	CaddyfilePath string
+	PublicIP      string
+
+	// AuthDisabled turns the login off: every request is treated as the local
+	// owner. That is only safe when the panel is reachable by nobody else, so
+	// unless AllowPublicNoAuth is set the agent also insists on a loopback
+	// address and rejects requests whose Host isn't a loopback name (which
+	// blocks DNS-rebinding from web pages).
+	AuthDisabled      bool
+	AllowPublicNoAuth bool
+	AllowedHosts      []string
+	Version           string
+}
+
+type ctxKey struct{}
+
+func userFrom(ctx context.Context) *authdb.User {
+	u, _ := ctx.Value(ctxKey{}).(*authdb.User)
+	return u
+}
+
+// ---- middleware ----
+
+func (s *Server) originAllowed(origin string, r *http.Request) bool {
+	for _, o := range s.Cfg.AllowedOrigins {
+		if o == origin {
+			return true
+		}
+	}
+	u, err := url.Parse(origin)
+	return err == nil && u.Host == r.Host
+}
+
+func (s *Server) withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		switch {
+		case origin != "" && s.originAllowed(origin, r):
+			h := w.Header()
+			h.Set("Access-Control-Allow-Origin", origin)
+			h.Set("Access-Control-Allow-Credentials", "true")
+			h.Add("Vary", "Origin")
+			if r.Method == http.MethodOptions {
+				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+				h.Set("Access-Control-Allow-Headers", "Content-Type")
+				h.Set("Access-Control-Max-Age", "600")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		case origin != "" && r.Method != http.MethodGet && r.Method != http.MethodHead &&
+			r.Method != http.MethodOptions && !strings.HasPrefix(r.URL.Path, "/webhooks/"):
+			writeErr(w, http.StatusForbidden, errors.New("origin not allowed"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isPublicPath(p string) bool {
+	switch p {
+	case "/api/auth/login", "/api/auth/register", "/api/auth/logout":
+		return true
+	}
+	// GitHub calls webhooks; they authenticate with an HMAC signature instead.
+	return strings.HasPrefix(p, "/webhooks/")
+}
+
+// withLoopbackHost refuses requests addressed to anything but this machine.
+// A web page can make a browser send requests to a name that resolves to
+// 127.0.0.1 (DNS rebinding); without a login the Host header is the only
+// thing that tells those apart from a genuine local visit.
+func (s *Server) withLoopbackHost(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// GitHub webhooks arrive under whatever domain reaches this server and are
+		// protected by their own signature, so the Host rule doesn't apply to them.
+		if !strings.HasPrefix(r.URL.Path, "/webhooks/") && !s.hostAllowed(r.Host) {
+			writeErr(w, http.StatusForbidden, errors.New("this address isn't allowed; open the console at http://localhost"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) hostAllowed(hostport string) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	host = strings.Trim(strings.ToLower(host), "[]")
+	if host == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	for _, h := range s.Cfg.AllowedHosts {
+		if strings.EqualFold(h, host) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) withAuth(next http.Handler) http.Handler {
+	if s.Cfg.AuthDisabled {
+		local := &authdb.User{ID: "local", Email: "local"}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, local)))
+		})
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isPublicPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		u, err := s.sessionUser(r)
+		if err != nil {
+			log.Printf("session lookup: %v", err)
+			writeErr(w, http.StatusInternalServerError, errors.New("auth unavailable"))
+			return
+		}
+		if u == nil {
+			writeErr(w, http.StatusUnauthorized, errors.New("not signed in"))
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, u)))
+	})
+}
+
+// ---- sessions ----
+
+func hashToken(token string) []byte {
+	sum := sha256.Sum256([]byte(token))
+	return sum[:]
+}
+
+func (s *Server) sessionUser(r *http.Request) (*authdb.User, error) {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil || c.Value == "" {
+		return nil, nil
+	}
+	return s.Auth.UserBySession(r.Context(), hashToken(c.Value))
+}
+
+func (s *Server) startSession(w http.ResponseWriter, r *http.Request, u *authdb.User) error {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return err
+	}
+	token := base64.RawURLEncoding.EncodeToString(raw)
+	expires := time.Now().Add(sessionTTL)
+	if err := s.Auth.CreateSession(r.Context(), u.ID, hashToken(token), expires); err != nil {
+		return err
+	}
+	_ = s.Auth.PurgeExpiredSessions(r.Context())
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookie,
+		Value:    token,
+		Path:     "/",
+		Expires:  expires,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+	})
+	return nil
+}
+
+// ---- rate limiting ----
+
+type window struct {
+	n     int
+	reset time.Time
+}
+
+type rateLimiter struct {
+	mu    sync.Mutex
+	hits  map[string]*window
+	limit int
+	per   time.Duration
+}
+
+func newRateLimiter(limit int, per time.Duration) *rateLimiter {
+	return &rateLimiter{hits: make(map[string]*window), limit: limit, per: per}
+}
+
+func (l *rateLimiter) allow(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	if len(l.hits) > 10000 {
+		for k, w := range l.hits {
+			if now.After(w.reset) {
+				delete(l.hits, k)
+			}
+		}
+	}
+	w := l.hits[key]
+	if w == nil || now.After(w.reset) {
+		w = &window{reset: now.Add(l.per)}
+		l.hits[key] = w
+	}
+	w.n++
+	return w.n <= l.limit
+}
+
+// exhausted reports whether key has already used up its allowance in the
+// current window, without counting another hit.
+func (l *rateLimiter) exhausted(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w := l.hits[key]
+	return w != nil && time.Now().Before(w.reset) && w.n >= l.limit
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// ---- handlers ----
+
+type credentials struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+func readCredentials(w http.ResponseWriter, r *http.Request) (credentials, bool) {
+	var c credentials
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&c); err != nil {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid request body"))
+		return c, false
+	}
+	c.Email = strings.ToLower(strings.TrimSpace(c.Email))
+	return c, true
+}
+
+func validEmail(email string) bool {
+	if email == "" || len(email) > 254 {
+		return false
+	}
+	addr, err := mail.ParseAddress(email)
+	return err == nil && addr.Address == email
+}
+
+var errNoAccounts = errors.New("sign-in is turned off on this server")
+
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	if s.Auth == nil {
+		writeErr(w, http.StatusNotFound, errNoAccounts)
+		return
+	}
+	if !s.limiter.allow(clientIP(r)) {
+		writeErr(w, http.StatusTooManyRequests, errors.New("too many attempts, try again in a minute"))
+		return
+	}
+	var req registerReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid request body"))
+		return
+	}
+	u, err := validateRegistration(req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	if err != nil {
+		log.Printf("hash password: %v", err)
+		writeErr(w, http.StatusInternalServerError, errors.New("could not create account"))
+		return
+	}
+	u.PasswordHash = string(hash)
+
+	err = s.Auth.CreateUser(r.Context(), u, s.Cfg.AllowSignup)
+	switch {
+	case errors.Is(err, authdb.ErrSignupClosed):
+		writeErr(w, http.StatusForbidden, errors.New("sign-ups are closed; ask the server owner for an account"))
+		return
+	case errors.Is(err, authdb.ErrEmailTaken):
+		writeErr(w, http.StatusConflict, errors.New("an account with that email already exists"))
+		return
+	case err != nil:
+		log.Printf("create user: %v", err)
+		writeErr(w, http.StatusInternalServerError, errors.New("could not create account"))
+		return
+	}
+
+	if err := s.startSession(w, r, u); err != nil {
+		log.Printf("start session: %v", err)
+		writeErr(w, http.StatusInternalServerError, errors.New("account created but sign-in failed; try signing in"))
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"user": u})
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if s.Auth == nil {
+		writeErr(w, http.StatusNotFound, errNoAccounts)
+		return
+	}
+	if !s.limiter.allow(clientIP(r)) {
+		writeErr(w, http.StatusTooManyRequests, errors.New("too many attempts, try again in a minute"))
+		return
+	}
+	c, ok := readCredentials(w, r)
+	if !ok {
+		return
+	}
+
+	invalid := errors.New("invalid email or password")
+	u, err := s.Auth.UserByEmail(r.Context(), c.Email)
+	if err != nil {
+		log.Printf("lookup user: %v", err)
+		writeErr(w, http.StatusInternalServerError, errors.New("sign-in unavailable"))
+		return
+	}
+	// Compare against a dummy hash when the account doesn't exist so response
+	// time doesn't reveal which emails are registered.
+	hash := s.dummyHash
+	if u != nil {
+		hash = []byte(u.PasswordHash)
+	}
+	cmpErr := bcrypt.CompareHashAndPassword(hash, []byte(c.Password))
+	if u == nil || cmpErr != nil {
+		writeErr(w, http.StatusUnauthorized, invalid)
+		return
+	}
+
+	if err := s.startSession(w, r, u); err != nil {
+		log.Printf("start session: %v", err)
+		writeErr(w, http.StatusInternalServerError, errors.New("sign-in unavailable"))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user": u})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if s.Auth == nil {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "signed out"})
+		return
+	}
+	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
+		if err := s.Auth.DeleteSession(r.Context(), hashToken(c.Value)); err != nil {
+			log.Printf("delete session: %v", err)
+		}
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookie,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "signed out"})
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"user": userFrom(r.Context())})
+}

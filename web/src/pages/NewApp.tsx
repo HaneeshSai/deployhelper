@@ -1,0 +1,192 @@
+import { useEffect, useState, type FormEvent } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { api } from '../api'
+import type { AccessMethod } from '../types'
+import AccessMethodPicker from '../components/AccessMethodPicker'
+import { RUNTIME_OPTIONS, RUNTIME_PRESETS } from '../runtimes'
+
+export default function NewApp() {
+  const navigate = useNavigate()
+  const [name, setName] = useState('')
+  const [repoUrl, setRepoUrl] = useState('')
+  const [branch, setBranch] = useState('main')
+  const [runtime, setRuntime] = useState('node')
+  const [workdir, setWorkdir] = useState('')
+  const [appsDir, setAppsDir] = useState('')
+  const [accessMethod, setAccessMethod] = useState<AccessMethod>('none')
+  const [accessToken, setAccessToken] = useState('')
+  const [accessUser, setAccessUser] = useState('')
+  const [installCmd, setInstallCmd] = useState(RUNTIME_PRESETS.node.installCmd)
+  const [buildCmd, setBuildCmd] = useState(RUNTIME_PRESETS.node.buildCmd)
+  const [startCmd, setStartCmd] = useState(RUNTIME_PRESETS.node.startCmd)
+  const [port, setPort] = useState(3000)
+  const [error, setError] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  useEffect(() => {
+    api.systemInfo().then((i) => setAppsDir(i.appsDir)).catch(() => {})
+  }, [])
+
+  function applyPreset(r: string) {
+    setRuntime(r)
+    const preset = RUNTIME_PRESETS[r]
+    if (preset) {
+      setInstallCmd(preset.installCmd)
+      setBuildCmd(preset.buildCmd)
+      setStartCmd(preset.startCmd)
+    }
+  }
+
+  async function onSubmit(e: FormEvent) {
+    e.preventDefault()
+    setError('')
+    setSubmitting(true)
+    try {
+      const app = await api.createApp({
+        name,
+        repoUrl,
+        branch,
+        runtime,
+        workdir: workdir.trim() || undefined,
+        installCmd,
+        buildCmd,
+        startCmd,
+        port: Number(port),
+        accessMethod,
+        accessToken: accessMethod === 'token' ? accessToken : undefined,
+        accessUser: accessMethod === 'token' ? accessUser : undefined,
+      })
+      navigate(`/apps/${app.id}`)
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <div>
+      <h1>New app</h1>
+      <form className="form" onSubmit={onSubmit}>
+        <label>
+          Name
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value.toLowerCase())}
+            required
+            placeholder="my-api"
+            pattern="[a-z0-9][a-z0-9\-]{0,39}"
+            title="Lowercase letters, digits and hyphens"
+          />
+          <span className="hint">Lowercase letters, digits and hyphens. Used for the folder and service name.</span>
+        </label>
+        <label>
+          Repository URL
+          <input
+            value={repoUrl}
+            onChange={(e) => setRepoUrl(e.target.value)}
+            required
+            placeholder={accessMethod === 'token' ? 'https://github.com/you/repo' : 'git@github.com:you/repo.git'}
+          />
+          <span className="hint">
+            Paste either form. It's converted to the right one for the access method you pick.
+          </span>
+        </label>
+        <div className="field">
+          <span className="field-label">Repository access</span>
+          <AccessMethodPicker value={accessMethod} onChange={setAccessMethod} />
+          {accessMethod === 'ssh' && (
+            <p className="callout">
+              After you create the app, its public key appears on the next screen. Add it to your
+              repository as a read-only deploy key, then press "Test access".
+            </p>
+          )}
+          {accessMethod === 'token' && (
+            <>
+              <label>
+                Access token
+                <input
+                  type="password"
+                  value={accessToken}
+                  onChange={(e) => setAccessToken(e.target.value)}
+                  placeholder="ghp_… or github_pat_…"
+                  autoComplete="off"
+                  required
+                />
+                <span className="hint">
+                  Give it read-only access to this one repository. It's stored on this server and never
+                  shown again.
+                </span>
+              </label>
+              <label>
+                Token username (optional)
+                <input
+                  value={accessUser}
+                  onChange={(e) => setAccessUser(e.target.value)}
+                  placeholder="x-access-token"
+                />
+                <span className="hint">Leave empty for GitHub and GitLab. Bitbucket needs your username.</span>
+              </label>
+            </>
+          )}
+        </div>
+        <label>
+          Branch
+          <input value={branch} onChange={(e) => setBranch(e.target.value)} />
+        </label>
+        <label>
+          Runtime preset
+          <select value={runtime} onChange={(e) => applyPreset(e.target.value)}>
+            {RUNTIME_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Folder (optional)
+          <input
+            value={workdir}
+            onChange={(e) => setWorkdir(e.target.value)}
+            placeholder={`${appsDir || '<apps folder>'}/${name || '<name>'}/repo`}
+          />
+          <span className="hint">
+            Leave empty to let deployhelper manage it. The code is checked out to the folder shown here.
+          </span>
+        </label>
+        <label>
+          Install command
+          <input value={installCmd} onChange={(e) => setInstallCmd(e.target.value)} />
+        </label>
+        <label>
+          Build command
+          <input value={buildCmd} onChange={(e) => setBuildCmd(e.target.value)} />
+        </label>
+        {runtime === 'static' ? (
+          <p className="hint" style={{ margin: 0 }}>
+            No start command needed: after each deploy Caddy serves the files the build produces. Set the
+            domain and the build folder on the next screen. If this frontend talks to a backend, add its
+            address as an environment variable (for example <code>VITE_API_URL</code>) before you deploy.
+          </p>
+        ) : (
+          <label>
+            Start command
+            <input value={startCmd} onChange={(e) => setStartCmd(e.target.value)} required />
+          </label>
+        )}
+        {runtime !== 'static' && (
+          <label>
+            Port
+            <input type="number" value={port} onChange={(e) => setPort(Number(e.target.value))} />
+            <span className="hint">The port the app listens on. It is also given to the app as the PORT variable.</span>
+          </label>
+        )}
+        {error && <p className="error">{error}</p>}
+        <button type="submit" disabled={submitting}>
+          {submitting ? 'Creating…' : 'Create app'}
+        </button>
+      </form>
+    </div>
+  )
+}

@@ -1,0 +1,9 @@
+{
+  "name": "agent",
+  "private": true,
+  "version": "0.0.0",
+  "scripts": {
+    "dev": "go run ./cmd/deployhelperd",
+    "build": "go build -o bin/deployhelperd ./cmd/deployhelperd"
+  }
+}

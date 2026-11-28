@@ -1,0 +1,24 @@
+{
+  "name": "deployhelper",
+  "private": true,
+  "workspaces": [
+    "web",
+    "agent",
+    "site"
+  ],
+  "scripts": {
+    "predev": "bash scripts/dev-db.sh start",
+    "dev": "turbo run dev",
+    "db:start": "bash scripts/dev-db.sh start",
+    "db:stop": "bash scripts/dev-db.sh stop",
+    "db:status": "bash scripts/dev-db.sh status",
+    "build": "turbo run build",
+    "lint": "turbo run lint",
+    "release": "bash scripts/release.sh",
+    "ship": "bash scripts/release.sh && npm run build -w site && npm run deploy -w site"
+  },
+  "devDependencies": {
+    "turbo": "^2.11.13"
+  },
+  "packageManager": "npm@10.9.8"
+}

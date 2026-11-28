@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "deployhelper-site",
+  "compatibility_date": "2026-09-01",
+  // The static export produced by `next build`.
+  "assets": {
+    "directory": "./out",
+    "not_found_handling": "404-page"
+  },
+  // Serves the site (and /install.sh and /dl/*) on this domain; wrangler creates the DNS record.
+  "routes": [{ "pattern": "deployhelper.haneesh.site", "custom_domain": true }]
+}

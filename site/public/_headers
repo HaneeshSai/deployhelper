@@ -1,0 +1,6 @@
+/install.sh
+  Content-Type: text/x-shellscript; charset=utf-8
+  Cache-Control: no-cache
+
+/dl/*
+  Cache-Control: no-cache
