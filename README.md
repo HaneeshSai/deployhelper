@@ -245,3 +245,7 @@ Caddy domain linking, GitHub webhook receiver with HMAC verification,
 deploy history. Not yet built: provisioning app databases from the UI,
 firewall/port management UI, roles/invites, password reset, SSH
 key/deploy-key generation flow.
+
+## License
+
+[MIT](LICENSE)
