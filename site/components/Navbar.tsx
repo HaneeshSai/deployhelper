@@ -6,7 +6,9 @@ import { Logo } from '@/components/Logo'
 
 const navLinks = [
   { href: '/#features', label: 'Features' },
+  { href: '/#tour', label: 'Tour' },
   { href: '/#how-it-works', label: 'How it works' },
+  { href: '/#faq', label: 'FAQ' },
 ]
 
 export function Navbar() {

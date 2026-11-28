@@ -1,39 +1,37 @@
 interface ScreenshotProps {
-  label: string
+  src: string
+  alt: string
+  width: number
+  height: number
+  url?: string
   className?: string
-  tall?: boolean
+  priority?: boolean
 }
 
-export function Screenshot({ label, className = '', tall = false }: ScreenshotProps) {
+// A real console screenshot inside a light browser frame.
+export function Screenshot({ src, alt, width, height, url = '127.0.0.1:8099', className = '', priority = false }: ScreenshotProps) {
   return (
-    <div
-      className={`relative border border-dashed border-warm-line bg-warm-section flex flex-col ${
-        tall ? 'min-h-[480px]' : 'min-h-[340px]'
-      } ${className}`}
+    <figure
+      className={`border border-warm-line bg-white shadow-[0_24px_60px_-28px_rgba(28,25,23,0.25)] overflow-hidden ${className}`}
     >
-      <div className="flex items-center gap-1.5 px-4 py-3 border-b border-warm-line">
-        <span className="w-2.5 h-2.5 rounded-full bg-warm-line" />
-        <span className="w-2.5 h-2.5 rounded-full bg-warm-line" />
-        <span className="w-2.5 h-2.5 rounded-full bg-warm-line" />
+      <div className="flex items-center gap-3 px-4 py-2.5 border-b border-warm-line bg-warm-section">
+        <div className="flex items-center gap-1.5">
+          <span className="w-2.5 h-2.5 rounded-full bg-warm-line" />
+          <span className="w-2.5 h-2.5 rounded-full bg-warm-line" />
+          <span className="w-2.5 h-2.5 rounded-full bg-warm-line" />
+        </div>
+        <span className="font-mono text-[11px] text-warm-subtle truncate">{url}</span>
       </div>
-
-      <div className="flex-1 flex flex-col items-center justify-center gap-4 p-10">
-        <svg
-          width="28"
-          height="28"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className="text-warm-line"
-        >
-          <rect x="2" y="3" width="20" height="14" rx="1" />
-          <path d="M8 21h8M12 17v4" />
-        </svg>
-        <p className="label-small text-center leading-relaxed max-w-[240px]">{label}</p>
-      </div>
-    </div>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={src}
+        alt={alt}
+        width={width}
+        height={height}
+        loading={priority ? 'eager' : 'lazy'}
+        decoding="async"
+        className="block w-full h-auto"
+      />
+    </figure>
   )
 }

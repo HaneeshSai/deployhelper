@@ -30,6 +30,17 @@ export const metadata: Metadata = {
   },
   description:
     'A self-hosted deploy panel for cheap VPS boxes. Install runtimes, generate systemd services, link domains and auto-deploy on push — no Docker.',
+  metadataBase: new URL('https://deployhelper.haneesh.site'),
+  openGraph: {
+    title: 'deployhelper — Your VPS, deployed like a platform.',
+    description:
+      'Install runtimes, generate systemd services, link domains, manage Postgres and auto-deploy on push. No Docker.',
+    url: '/',
+    siteName: 'deployhelper',
+    images: [{ url: '/og.png', width: 1200, height: 630, alt: 'The deployhelper console streaming a live deploy' }],
+    type: 'website',
+  },
+  twitter: { card: 'summary_large_image', images: ['/og.png'] },
 }
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

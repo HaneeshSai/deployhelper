@@ -21,7 +21,9 @@ export function Footer() {
             <p className="label-small mb-5">Product</p>
             <ul className="space-y-3">
               <li><Link href="/#features" className={linkClass}>Features</Link></li>
+              <li><Link href="/#tour" className={linkClass}>Tour</Link></li>
               <li><Link href="/#how-it-works" className={linkClass}>How it works</Link></li>
+              <li><Link href="/#faq" className={linkClass}>FAQ</Link></li>
             </ul>
           </div>
 
