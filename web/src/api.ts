@@ -224,6 +224,9 @@ export const api = {
   getWebhookDomain: () => request<{ domain: string }>('/api/system/webhook-domain'),
   setWebhookDomain: (domain: string, sudoPassword?: string) =>
     request<{ domain: string }>('/api/system/webhook-domain', { method: 'PUT', body: JSON.stringify({ domain, sudoPassword }) }),
+  getConsoleDomain: () => request<{ domain: string; serverIps: string[] }>('/api/system/console-domain'),
+  setConsoleDomain: (domain: string, sudoPassword?: string) =>
+    request<{ domain: string }>('/api/system/console-domain', { method: 'PUT', body: JSON.stringify({ domain, sudoPassword }) }),
 
   listApps: () => request<App[]>('/api/apps'),
   getApp: (id: string) => request<App>(`/api/apps/${id}`),

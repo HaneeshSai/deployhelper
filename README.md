@@ -211,6 +211,43 @@ checksum, installs the agent as the `deployhelper-agent` systemd service, and
 installs git, Caddy, Node.js and PostgreSQL through the agent's own `setup`
 command. No database or other backend is needed for the agent itself.
 
+**It is safe on a server that already runs things.** Before installing a tool it
+looks for an existing one in every way it can: the command on the PATH, a systemd
+service, a listener on its port, and the usual folders (nvm/volta/fnm for Node,
+`/usr/lib/postgresql` and `/var/lib/postgresql` for PostgreSQL, `/usr/local/go`,
+rustup, bun, `/etc/caddy`). Anything found is left exactly as it is, with a line
+saying so, and nothing is replaced, upgraded or deleted. Caddy is also skipped when
+another web server (nginx, Apache, a container) holds ports 80/443. Use
+`--tools=none` if you want no package installed at all.
+
+### Giving the console its own domain
+
+```bash
+curl -fsSL https://deployhelper.haneesh.site/install.sh | sudo bash -s -- --domain=devops.example.com --password
+```
+
+Leave `--domain` out and the installer asks for one when you run it in a terminal
+(press Enter to skip; `--no-domain` never asks). With a domain it:
+
+1. prints the DNS record to add, with this server's IP: an `A` record named
+   `devops` (or `@` for a bare domain) pointing at the IP. You can add it while the
+   install runs; on Cloudflare use "DNS only" (grey cloud) until the certificate is
+   issued;
+2. reuses your Caddy, or installs one if the server has none and ports 80/443 are
+   free. If another web server holds them, nothing is installed and you get an nginx
+   server block to paste instead;
+3. at the end checks that the name points at the server (in a terminal it waits for
+   you to add the record), then adds one site to the Caddyfile next to your own, which
+   are not touched. Caddy validates it first and the old file is kept if it refuses;
+4. serves the console at `https://devops.example.com` with an automatic certificate.
+
+Opening that address shows the password prompt and nothing else. The console keeps
+listening on `127.0.0.1` only (a domain makes `--public` unnecessary) and a password
+is required whenever a domain is given. Change or remove the domain later from the
+System page ("Console domain"), or with `sudo deployhelperd domain set|clear|show`.
+The webhook domain on the same page forwards only `/webhooks/*`; everything else on
+it answers 404.
+
 The console has a root terminal, so it is protected by **one owner password**,
 stored hashed in the agent's own SQLite (no Postgres needed). Set it while
 installing, or choose it on your first visit:
@@ -230,7 +267,7 @@ ssh -L 8099:127.0.0.1:8099 you@your-server   # then open http://localhost:8099
 ```
 
 Options go after `bash -s --`: `--password[=PASSWORD]` to set the console
-password now, `--tools=git,caddy` (or `none`) to choose extras, `--public` to
+password now, `--domain=NAME` (above), `--tools=git,caddy` (or `none`) to choose extras, `--public` to
 also listen on every interface (the password is then all that stands between the
 internet and a root shell, so make it long and put the console behind HTTPS),
 `--no-swap`, and `--uninstall` to remove the agent while keeping
@@ -245,6 +282,9 @@ Forgot it, or want to change it from the server? Run it there:
 sudo deployhelperd passwd            # asks twice, nothing echoed
 echo 'new passphrase' | sudo deployhelperd passwd --stdin
 ```
+
+(`passwd` and `domain` read `/etc/deployhelper/agent.env`, so they find the agent's
+real data folder wherever you run them.)
 
 Doing so signs every browser out. You can also change it from the console
 (sidebar, "Change password"). If no password exists yet and the panel is open to

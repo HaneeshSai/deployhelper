@@ -6,6 +6,7 @@ package installer
 
 import (
 	"context"
+	"fmt"
 	"os/exec"
 	"strings"
 	"time"
@@ -105,13 +106,105 @@ func CheckCustom(ctx context.Context, checkCmd string) (bool, string) {
 // guard makes a script a no-op when `bin` already exists, so installs are
 // idempotent.
 func guard(bin, label, body string) string {
-	return "set -e\n" +
-		"if command -v " + bin + " >/dev/null 2>&1; then\n" +
-		"  echo \"" + label + " already installed\"\n" +
-		"  exit 0\n" +
-		"fi\n" +
-		body
+	return guardAny(label, []presence{binOnPath(bin)}, body)
 }
+
+// presence is one way to tell that a tool is already on the server: a shell
+// condition that succeeds if it is, and a plain-words reason shown to the user.
+type presence struct{ why, cond string }
+
+func binOnPath(bin string) presence {
+	return presence{bin + " is installed", "command -v " + bin}
+}
+
+// somewhere is a folder or file (globs allowed) where an existing install of the
+// tool lives even when its command isn't on root's PATH, which is common: nvm,
+// rustup and a hand-unpacked Go all keep their tools out of the PATH that
+// `sudo` gives a script.
+//
+// patterns is one or more space-separated paths or globs; any match counts. (It
+// is built from compgen -G, one per pattern: `ls -d a b` would fail whenever one
+// of the two is missing, even if the other exists.)
+func somewhere(patterns string) presence {
+	list := strings.Fields(patterns)
+	conds := make([]string, len(list))
+	for i, p := range list {
+		conds[i] = "compgen -G '" + p + "'"
+	}
+	return presence{strings.Join(list, " or ") + " exists", "{ " + strings.Join(conds, " || ") + "; }"}
+}
+
+func hasUnit(pattern, what string) presence {
+	return presence{"a " + what + " service is already set up", "systemctl list-unit-files '" + pattern + "' --no-legend | grep -q ."}
+}
+
+func portInUse(port int, why string) presence {
+	return presence{why, fmt.Sprintf("ss -ltn | grep -Eq '[:.]%d[[:space:]]'", port)}
+}
+
+// guardAny turns a script into a no-op when ANY of the checks says the tool is
+// already there. Installing over a server that already runs things is never a
+// goal: a second Node, a second PostgreSQL cluster or a second web server on
+// ports 80/443 would only cause trouble, and nothing here replaces or deletes
+// what exists.
+func guardAny(label string, checks []presence, body string) string {
+	var b strings.Builder
+	b.WriteString("set -e\n")
+	for _, c := range checks {
+		msg := label + " is already on this server (" + c.why + "); leaving it alone"
+		b.WriteString("if " + c.cond + " >/dev/null 2>&1; then\n")
+		b.WriteString("  echo '" + strings.ReplaceAll(msg, "'", "") + "'\n")
+		b.WriteString("  exit 0\nfi\n")
+	}
+	b.WriteString(body)
+	return b.String()
+}
+
+// What counts as "already installed", per tool.
+var (
+	nodePresence = []presence{
+		binOnPath("node"),
+		somewhere("/usr/local/bin/node"),
+		somewhere("/root/.nvm/versions/node /home/*/.nvm/versions/node"),
+		somewhere("/root/.volta /home/*/.volta"),
+		somewhere("/root/.local/share/fnm /home/*/.local/share/fnm"),
+		somewhere("/usr/local/n /usr/local/lib/nodejs /opt/node*"),
+	}
+	postgresPresence = []presence{
+		binOnPath("psql"), binOnPath("postgres"), binOnPath("pg_ctl"), binOnPath("pg_ctlcluster"),
+		somewhere("/usr/lib/postgresql/*/bin/postgres"),
+		somewhere("/usr/pgsql-*/bin/postgres"),
+		somewhere("/var/lib/postgresql/*"),
+		somewhere("/var/lib/pgsql/data"),
+		hasUnit("postgresql*", "PostgreSQL"),
+		portInUse(5432, "something is already listening on port 5432"),
+	}
+	caddyPresence = []presence{
+		binOnPath("caddy"),
+		somewhere("/usr/local/bin/caddy"),
+		somewhere("/etc/caddy/Caddyfile"),
+		hasUnit("caddy*", "Caddy"),
+		// Caddy needs ports 80 and 443. If another web server (nginx, Apache, a
+		// container) holds them, a second one would fight it, so don't add one.
+		portInUse(80, "another web server already uses port 80, which Caddy needs"),
+		portInUse(443, "another web server already uses port 443, which Caddy needs"),
+	}
+	goPresence = []presence{
+		binOnPath("go"),
+		somewhere("/usr/local/go/bin/go"),
+		somewhere("/usr/lib/go*/bin/go /opt/go*/bin/go"),
+		somewhere("/root/sdk/go*/bin/go /home/*/sdk/go*/bin/go"),
+	}
+	rustPresence = []presence{
+		binOnPath("cargo"),
+		somewhere("/root/.cargo/bin/cargo /home/*/.cargo/bin/cargo"),
+		somewhere("/usr/local/cargo/bin/cargo"),
+	}
+	bunPresence = []presence{
+		binOnPath("bun"),
+		somewhere("/usr/local/bun /root/.bun /home/*/.bun"),
+	}
+)
 
 // pkgInstall returns the non-interactive "install these packages" command.
 func pkgInstall(d Distro, pkgs string) string {
@@ -146,19 +239,19 @@ func ScriptFor(tool string, d Distro) (string, bool) {
 	case "java":
 		return guard("java", "java", javaBody(d)), true
 	case "node":
-		return guard("node", "node", nodeBody(d)), true
+		return guardAny("node", nodePresence, nodeBody(d)), true
 	case "go":
-		return guard("go", "go", goBody(d)), true
+		return guardAny("go", goPresence, goBody(d)), true
 	case "rust":
-		return guard("cargo", "rust", rustBody(d)), true
+		return guardAny("rust", rustPresence, rustBody(d)), true
 	case "python":
 		return guard("python3", "python", pythonBody(d)), true
 	case "bun":
-		return guard("bun", "bun", bunBody(d)), true
+		return guardAny("bun", bunPresence, bunBody(d)), true
 	case "postgres":
-		return guard("psql", "postgres", postgresBody(d)), true
+		return guardAny("postgres", postgresPresence, postgresBody(d)), true
 	case "caddy":
-		return guard("caddy", "caddy", caddyBody(d)), true
+		return guardAny("caddy", caddyPresence, caddyBody(d)), true
 	case "nginx":
 		return guard("nginx", "nginx", nginxBody(d)), true
 	case "firewall":

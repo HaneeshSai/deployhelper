@@ -74,4 +74,63 @@ rc=$?
 grep -q "s3cret" "$d/out.args" && fail "the password appeared on the agent's command line" || ok "the password is not on any command line"
 grep -qE '^(\s*)set_env DEPLOYHELPER_PASSWORD|DEPLOYHELPER_PASSWORD=\$PASSWORD' scripts/install.sh && fail "the installer writes the password into the env file" || ok "the password is never written to the agent's env file"
 
+# ---- the console's own domain ----
+# Load the domain helpers from the real installer. Nothing here asks a question or
+# touches the network: have_tty says "no terminal" and the IP is fixed.
+domain_fn() { sed -n "/^# ---- the console.s own domain/,/^SERVER_IP=\"\"\$/p" scripts/install.sh | sed '$d'; }
+in_domain_env() { # runs the given shell snippet with the helpers loaded
+  ( say() { :; }; warn() { echo "warn: $*" >&2; }; die() { echo "die: $*" >&2; exit 1; }
+    TEST=1 NO_DOMAIN=0 DOMAIN="" PASSWORD="" ASK_PASSWORD=0 PUBLIC=0
+    eval "$(domain_fn)"
+    have_tty() { return 1; }; server_ip() { echo 203.0.113.10; }
+    eval "$1" ) 2>&1
+}
+
+names="$(in_domain_env 'for d in devops.skaralink.com skaralink.com a.b.skaralink.com skaralink.co.in devops.skaralink.co.in example.co.uk x.example.co.uk; do printf "%s=%s " "$d" "$(dns_name $d)"; done')"
+[ "$names" = "devops.skaralink.com=devops skaralink.com=@ a.b.skaralink.com=a skaralink.co.in=@ devops.skaralink.co.in=devops example.co.uk=@ x.example.co.uk=x " ] && ok "the DNS record name is worked out (subdomain label, or @ for a bare domain)" || fail "dns_name: $names"
+
+bad=""
+for d in devops.skaralink.com a.io sub.example.co.uk; do in_domain_env "valid_domain $d" >/dev/null || bad="$bad accepted-no:$d"; done
+for d in Devops.com "a b.com" localhost -a.com a..com a.c "a.com;rm" 'a$(id).com'; do in_domain_env "valid_domain '$d'" >/dev/null && bad="$bad accepted:$d"; done
+[ -z "$bad" ] && ok "domain names are validated (no shell characters, spaces or capitals)" || fail "valid_domain:$bad"
+
+help="$(in_domain_env 'DOMAIN=devops.skaralink.com SERVER_IP=203.0.113.10; print_dns_help')"
+[[ "$help" == *"Type    A"* && "$help" == *"Name    devops"* && "$help" == *"Value   203.0.113.10"* && "$help" == *"skaralink.com"* && "$help" == *"grey cloud"* ]] && ok "the DNS instructions show the record type, name and this server's IP" || fail "dns help: $help"
+
+out="$(in_domain_env 'DOMAIN=devops.skaralink.com; plan_domain; echo "rc=$?"')"
+[[ "$out" == *"needs a password"* && "$out" != *"rc=0"* ]] && ok "a domain without a password (and no terminal to ask on) is refused" || fail "password rule: $out"
+out="$(in_domain_env 'DOMAIN=devops.skaralink.com PASSWORD="a long passphrase"; plan_domain; echo "domain=$DOMAIN ask=$ASK_PASSWORD"')"
+[[ "$out" == *"domain=devops.skaralink.com ask=0"* && "$out" == *"Name    devops"* ]] && ok "with a password given, the domain is accepted and the DNS record is shown" || fail "plan with password: $out"
+out="$(in_domain_env 'DOMAIN=Devops.SkaraLink.com PASSWORD="a long passphrase"; plan_domain; echo "domain=$DOMAIN"')"
+[[ "$out" == *"domain=devops.skaralink.com"* ]] && ok "capitals in the domain are folded to lower case" || fail "case folding: $out"
+out="$(in_domain_env 'DOMAIN="evil;reboot" PASSWORD="a long passphrase"; plan_domain; echo "rc=$?"')"
+[[ "$out" == *"isn't a valid domain name"* ]] && ok "a bad domain stops the install before anything is changed" || fail "bad domain: $out"
+out="$(in_domain_env 'DOMAIN=devops.skaralink.com PASSWORD="a long passphrase" PUBLIC=1; plan_domain; echo "public=$PUBLIC"')"
+[[ "$out" == *"public=0"* ]] && ok "--public is dropped when a domain is given (the console stays on 127.0.0.1)" || fail "public with domain: $out"
+out="$(in_domain_env 'NO_DOMAIN=1 DOMAIN=devops.skaralink.com; plan_domain; echo "domain=[$DOMAIN]"')"
+[[ "$out" == *"domain=[]"* ]] && ok "--no-domain skips it" || fail "no-domain: $out"
+
+# DNS check: right address passes; a wrong or missing one is reported (no terminal here, so it moves on).
+fake="$(mktemp -d)"
+printf '#!/bin/sh\necho "%s STREAM $2"\n' "203.0.113.10" > "$fake/getent"; chmod +x "$fake/getent"
+out="$(PATH="$fake:$PATH" in_domain_env 'DOMAIN=devops.skaralink.com SERVER_IP=203.0.113.10; wait_for_dns && echo MATCH')"
+[[ "$out" == *MATCH* ]] && ok "DNS pointing at this server is recognised" || fail "dns match: $out"
+printf '#!/bin/sh\necho "198.51.100.77 STREAM $2"\n' > "$fake/getent"
+out="$(PATH="$fake:$PATH" in_domain_env 'DOMAIN=devops.skaralink.com SERVER_IP=203.0.113.10; wait_for_dns || echo "NOTE=$DNS_NOTE"')"
+[[ "$out" == *"points at 198.51.100.77, not at this server"* ]] && ok "DNS pointing elsewhere is reported, without blocking an unattended install" || fail "dns mismatch: $out"
+printf '#!/bin/sh\nexit 2\n' > "$fake/getent"
+out="$(PATH="$fake:$PATH" in_domain_env 'DOMAIN=devops.skaralink.com SERVER_IP=203.0.113.10; wait_for_dns || echo "NOTE=$DNS_NOTE"')"
+[[ "$out" == *"doesn't resolve yet"* ]] && ok "a name that doesn't resolve yet is reported" || fail "dns missing: $out"
+
+# Which program holds ports 80/443 (so Caddy isn't added next to it).
+printf '#!/bin/sh\ncat <<SS\nLISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=812,fd=6))\nLISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=700,fd=3))\nSS\n' > "$fake/ss"; chmod +x "$fake/ss"
+out="$(PATH="$fake:$PATH" in_domain_env 'web_holder')"
+[ "$out" = nginx ] && ok "the program already on port 80/443 is named" || fail "web_holder: $out"
+printf '#!/bin/sh\necho "LISTEN 0 128 0.0.0.0:8080 0.0.0.0:* users:((\\"node\\",pid=1,fd=3))"\n' > "$fake/ss"
+out="$(PATH="$fake:$PATH" in_domain_env 'web_holder')"
+[ -z "$out" ] && ok "other ports (8080) don't count as a web server" || fail "web_holder other port: $out"
+
+# The finished script must never print the password or put the domain into a command unquoted.
+! grep -nE 'echo .*\$PASSWORD|printf .*\$PASSWORD' scripts/install.sh | grep -v 'apply_password\|%s\\n' >/dev/null && ok "the password is never echoed" || fail "password echoed somewhere"
+
 [ "$FAILS" -eq 0 ] && echo "all installer checks passed" || { echo "$FAILS check(s) failed"; exit 1; }

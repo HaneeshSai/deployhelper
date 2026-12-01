@@ -27,6 +27,9 @@ const (
 	ModeProxy    = "proxy"    // reverse_proxy to the app's port
 	ModeStatic   = "static"   // serve a folder of built files
 	ModeCombined = "combined" // static files, with an API path proxied to a backend
+	// ModeWebhook forwards only /webhooks/* to the agent and answers 404 to
+	// everything else, so a domain given to git hosts can't reach the console.
+	ModeWebhook = "webhook"
 )
 
 // Site is one Caddy site block, for one app.
@@ -74,7 +77,7 @@ func (s Site) validate() error {
 		return nil
 	}
 	switch s.Mode {
-	case ModeProxy:
+	case ModeProxy, ModeWebhook:
 		return checkPort("the app", s.Port)
 	case ModeStatic:
 		if !ValidRoot(s.Root) {
@@ -109,6 +112,9 @@ func (s Site) block() string {
 	switch s.Mode {
 	case ModeProxy:
 		fmt.Fprintf(&b, "    reverse_proxy localhost:%d\n", s.Port)
+	case ModeWebhook:
+		fmt.Fprintf(&b, "    handle /webhooks/* {\n        reverse_proxy localhost:%d\n    }\n\n", s.Port)
+		b.WriteString("    handle {\n        respond \"not found\" 404\n    }\n")
 	case ModeStatic:
 		static("    ")
 	case ModeCombined:

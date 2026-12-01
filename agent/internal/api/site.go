@@ -188,26 +188,142 @@ func (s *Server) caddySites(skipID string) ([]caddycfg.Site, error) {
 	if wh != nil {
 		out = append(out, *wh)
 	}
+	con, err := s.consoleSite()
+	if err != nil {
+		return nil, err
+	}
+	if con != nil {
+		out = append(out, *con)
+	}
 	return out, nil
 }
 
-// webhookSite is the Caddy site that proxies GitHub's calls straight to this
-// agent, if a domain for it has been set on the System page. Only /webhooks/*
-// answers there: the agent's own loopback-Host check (auth.go) refuses every
-// other path on a non-loopback Host, so nothing else about the panel is
-// exposed by adding this domain.
+// The two domains that belong to the panel itself rather than to an app.
+const (
+	webhookDomainKey = "webhook_domain"
+	consoleDomainKey = "console_domain"
+)
+
+// webhookSite is the Caddy site that sends GitHub's calls to this agent, if a
+// domain for it has been set on the System page. It forwards only /webhooks/*
+// and answers 404 to everything else, so giving a git host a domain never
+// exposes the console (which, with the password login, is no longer protected
+// by a Host check).
 func (s *Server) webhookSite() (*caddycfg.Site, error) {
-	domain, err := s.DB.GetSetting("webhook_domain")
+	domain, err := s.DB.GetSetting(webhookDomainKey)
 	if err != nil || domain == "" {
 		return nil, err
 	}
-	return &caddycfg.Site{App: "deployhelper-webhooks", Domains: []string{domain}, Mode: caddycfg.ModeProxy, Port: s.Cfg.AgentPort}, nil
+	return &caddycfg.Site{App: "deployhelper-webhooks", Domains: []string{domain}, Mode: caddycfg.ModeWebhook, Port: s.Cfg.AgentPort}, nil
 }
+
+// consoleSite is the Caddy site that puts the console itself on a domain of its
+// own, with HTTPS from Caddy. The agent keeps listening on loopback only; the
+// password login is what lets people in.
+func (s *Server) consoleSite() (*caddycfg.Site, error) {
+	domain, err := s.DB.GetSetting(consoleDomainKey)
+	if err != nil || domain == "" {
+		return nil, err
+	}
+	return &caddycfg.Site{App: "deployhelper-console", Domains: []string{domain}, Mode: caddycfg.ModeProxy, Port: s.Cfg.AgentPort}, nil
+}
+
+// domainError carries the HTTP status a failed domain change should be answered with.
+type domainError struct {
+	code int
+	err  error
+}
+
+func (e domainError) Error() string { return e.err.Error() }
+func (e domainError) Unwrap() error { return e.err }
+
+func otherDomainKey(key string) string {
+	if key == webhookDomainKey {
+		return consoleDomainKey
+	}
+	return webhookDomainKey
+}
+
+// SetDomain gives the panel (key consoleDomainKey) or its webhook receiver
+// (webhookDomainKey) a domain, or clears it when domain is empty, and applies the
+// change to Caddy. If Caddy refuses, the old value is put back so the database
+// and the Caddyfile never disagree. pw is the sudo password when the agent isn't
+// root. It is the one place both the System page and `deployhelperd domain` use.
+func (s *Server) SetDomain(ctx context.Context, key, domain, pw string) error {
+	domain = strings.ToLower(strings.TrimSpace(domain))
+	if domain != "" {
+		if !caddycfg.ValidDomain(domain) {
+			return domainError{http.StatusBadRequest, errors.New("that isn't a valid domain; use a lowercase name like devops.example.com")}
+		}
+		owner, err := s.domainOwner(domain, "")
+		if err != nil {
+			return domainError{http.StatusInternalServerError, err}
+		}
+		if owner != "" {
+			return domainError{http.StatusConflict, fmt.Errorf("%s is already published by the app %q", domain, owner)}
+		}
+		if other, _ := s.DB.GetSetting(otherDomainKey(key)); other == domain {
+			return domainError{http.StatusConflict, fmt.Errorf("%s is already used for the %s", domain, map[string]string{webhookDomainKey: "webhook receiver", consoleDomainKey: "console"}[otherDomainKey(key)])}
+		}
+	}
+	old, err := s.DB.GetSetting(key)
+	if err != nil {
+		return domainError{http.StatusInternalServerError, err}
+	}
+	if domain == old {
+		return nil
+	}
+	if err := s.DB.SetSetting(key, domain); err != nil {
+		return domainError{http.StatusInternalServerError, err}
+	}
+	if _, err := s.applyCaddy(ctx, pw, ""); err != nil {
+		_ = s.DB.SetSetting(key, old) // keep the database and Caddyfile in step
+		if errors.Is(err, privileged.ErrBadPassword) || errors.Is(err, privileged.ErrNeedsRoot) {
+			return err
+		}
+		return domainError{http.StatusBadRequest, fmt.Errorf("Caddy refused that domain, so nothing was changed: %w", err)}
+	}
+	return nil
+}
+
+// Domain returns the current value of a panel domain setting.
+func (s *Server) Domain(key string) (string, error) { return s.DB.GetSetting(key) }
+
+// Exported names for the settings, for the command line.
+const (
+	WebhookDomain = webhookDomainKey
+	ConsoleDomain = consoleDomainKey
+)
 
 // ---- webhook domain (System page) ----
 
 func (s *Server) handleGetWebhookDomain(w http.ResponseWriter, r *http.Request) {
-	domain, err := s.DB.GetSetting("webhook_domain")
+	s.getDomain(w, webhookDomainKey)
+}
+
+func (s *Server) handleSetWebhookDomain(w http.ResponseWriter, r *http.Request) {
+	s.putDomain(w, r, webhookDomainKey, "webhook")
+}
+
+// handleGetConsoleDomain / handleSetConsoleDomain put the console itself on a
+// domain of its own (HTTPS by Caddy).
+func (s *Server) handleGetConsoleDomain(w http.ResponseWriter, r *http.Request) {
+	out := map[string]any{"serverIps": s.IPs.IPs(r.Context())}
+	domain, err := s.DB.GetSetting(consoleDomainKey)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	out["domain"] = domain
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleSetConsoleDomain(w http.ResponseWriter, r *http.Request) {
+	s.putDomain(w, r, consoleDomainKey, "console")
+}
+
+func (s *Server) getDomain(w http.ResponseWriter, key string) {
+	domain, err := s.DB.GetSetting(key)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -215,39 +331,21 @@ func (s *Server) handleGetWebhookDomain(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]string{"domain": domain})
 }
 
-type setWebhookDomainReq struct {
+type setDomainReq struct {
 	Domain       string `json:"domain"`
 	SudoPassword string `json:"sudoPassword"`
 }
 
-// handleSetWebhookDomain points a domain at this agent so GitHub (or GitLab,
-// etc.) can reach /webhooks/* without opening the whole panel. An empty
-// domain clears it, taking the site back out of Caddy.
-func (s *Server) handleSetWebhookDomain(w http.ResponseWriter, r *http.Request) {
-	var req setWebhookDomainReq
+// putDomain points a domain at this agent: for the webhook receiver so GitHub
+// (or GitLab, etc.) can reach /webhooks/* without opening the panel, or for the
+// console itself. An empty domain clears it, taking the site back out of Caddy.
+func (s *Server) putDomain(w http.ResponseWriter, r *http.Request, key, label string) {
+	var req setDomainReq
 	if !decode(w, r, &req) {
 		return
 	}
 	domain := strings.ToLower(strings.TrimSpace(req.Domain))
-	if domain != "" {
-		if !caddycfg.ValidDomain(domain) {
-			writeErr(w, http.StatusBadRequest, errors.New("that isn't a valid domain; use a lowercase name like deploy.example.com"))
-			return
-		}
-		if owner, err := s.domainOwner(domain, ""); err != nil {
-			writeErr(w, http.StatusInternalServerError, err)
-			return
-		} else if owner != "" {
-			writeErr(w, http.StatusConflict, fmt.Errorf("%s is already published by the app %q", domain, owner))
-			return
-		}
-	}
-	old, err := s.DB.GetSetting("webhook_domain")
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	if domain == old {
+	if old, err := s.DB.GetSetting(key); err == nil && old == domain {
 		writeJSON(w, http.StatusOK, map[string]string{"domain": domain})
 		return
 	}
@@ -255,22 +353,25 @@ func (s *Server) handleSetWebhookDomain(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	if err := s.DB.SetSetting("webhook_domain", domain); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
-	if _, err := s.applyCaddy(ctx, pw, ""); err != nil {
-		_ = s.DB.SetSetting("webhook_domain", old) // keep the database and Caddyfile in step
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("Caddy refused that domain, so nothing was changed: %w", err))
+	if err := s.SetDomain(ctx, key, domain, pw); err != nil {
+		var de domainError
+		switch {
+		case errors.As(err, &de):
+			writeErr(w, de.code, err)
+		case errors.Is(err, privileged.ErrBadPassword):
+			writeErr(w, http.StatusForbidden, err)
+		default:
+			writeErr(w, http.StatusBadRequest, err)
+		}
 		return
 	}
-	label := domain
-	if label == "" {
-		label = "(none)"
+	shown := domain
+	if shown == "" {
+		shown = "(none)"
 	}
-	s.audit(r, "set the webhook domain to "+label)
+	s.audit(r, "set the "+label+" domain to "+shown)
 	writeJSON(w, http.StatusOK, map[string]string{"domain": domain})
 }
 
@@ -373,13 +474,18 @@ func (s *Server) handlePutSite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if wh, err := s.DB.GetSetting("webhook_domain"); err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	} else if wh != "" {
+	for key, what := range map[string]string{webhookDomainKey: "the webhook receiver", consoleDomainKey: "the console"} {
+		reserved, err := s.DB.GetSetting(key)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err)
+			return
+		}
+		if reserved == "" {
+			continue
+		}
 		for _, d := range expandedDomains(site) {
-			if d == wh {
-				writeErr(w, http.StatusConflict, fmt.Errorf("%s is reserved for the webhook receiver (System page)", d))
+			if d == reserved {
+				writeErr(w, http.StatusConflict, fmt.Errorf("%s is reserved for %s (System page)", d, what))
 				return
 			}
 		}

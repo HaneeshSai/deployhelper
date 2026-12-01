@@ -121,6 +121,8 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("POST /api/system/custom-tools/{id}/install", s.handleInstallCustomTool)
 	s.Mux.HandleFunc("GET /api/system/webhook-domain", s.handleGetWebhookDomain)
 	s.Mux.HandleFunc("PUT /api/system/webhook-domain", s.handleSetWebhookDomain)
+	s.Mux.HandleFunc("GET /api/system/console-domain", s.handleGetConsoleDomain)
+	s.Mux.HandleFunc("PUT /api/system/console-domain", s.handleSetConsoleDomain)
 
 	s.Mux.HandleFunc("GET /api/terminal", s.handleTerminal)
 	s.Mux.HandleFunc("GET /api/metrics", s.handleMetrics)

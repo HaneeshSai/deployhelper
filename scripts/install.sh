@@ -6,6 +6,8 @@
 # Options (add after `bash -s --`):
 #   --tools=git,caddy,node,postgres   what to install besides the agent (default: all four; "none" skips)
 #   --password[=PASSWORD]             set the console's owner password now (asks for it if you give no value)
+#   --domain=NAME                     put the console on its own HTTPS address, e.g. devops.example.com
+#                                     (asked for in a terminal if you leave it out; --no-domain skips the question)
 #   --public                          listen on every network interface (needs a password; see below)
 #   --no-swap                         don't add a swap file on small servers
 #   --uninstall                       remove the agent, keep your data and apps
@@ -16,6 +18,13 @@
 # 127.0.0.1 only and you reach it through an SSH tunnel; --public listens on the
 # network too, and then the password is what stands between the internet and a
 # root shell, so choose a long one.
+#
+# With a domain, the installer tells you which DNS record to add and the server's
+# IP, installs Caddy if nothing else holds ports 80/443 (or reuses the Caddy you
+# have, adding only one site to its Caddyfile), and serves the console at
+# https://NAME with an automatic certificate. The console stays on 127.0.0.1;
+# only the password stands in front of it, so a password is required.
+# Tools already on the server (Node, PostgreSQL, Caddy, ...) are detected and left alone.
 set -euo pipefail
 
 BASE_URL="${DEPLOYHELPER_BASE_URL:-https://deployhelper.haneesh.site}"
@@ -27,8 +36,10 @@ SWAP=1
 UNINSTALL=0
 ASK_PASSWORD=0
 PASSWORD="${DEPLOYHELPER_PASSWORD:-}"
+DOMAIN="${DEPLOYHELPER_DOMAIN:-}"
+NO_DOMAIN=0
 
-usage() { sed -n '2,20p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,31p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; }
 say()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -39,6 +50,8 @@ for arg in "$@"; do
     --public)    PUBLIC=1 ;;
     --password)  ASK_PASSWORD=1 ;;
     --password=*) PASSWORD="${arg#--password=}" ;;
+    --domain=*)  DOMAIN="${arg#--domain=}" ;;
+    --no-domain) NO_DOMAIN=1 ;;
     --no-swap)   SWAP=0 ;;
     --uninstall) UNINSTALL=1 ;;
     -h|--help)   usage; exit 0 ;;
@@ -94,6 +107,11 @@ sysctl_do() { [ "$TEST" = 1 ] || systemctl "$@"; }
 
 if [ "$UNINSTALL" = 1 ]; then
   say "removing the deployhelper agent"
+  # Take the console's own site out of Caddy first, or Caddy keeps pointing a domain
+  # at a port nothing listens on. Your own Caddy sites are not touched.
+  if [ -x "$BIN" ] && [ "$TEST" != 1 ]; then
+    DEPLOYHELPER_ENV_FILE="$ENV_FILE" "$BIN" domain clear >/dev/null 2>&1 || true
+  fi
   sysctl_do disable --now deployhelper-agent 2>/dev/null || true
   rm -f "$UNIT" "$BIN"
   rm -rf "$PREFIX/opt/deployhelper"
@@ -107,6 +125,117 @@ case "$(uname -m)" in
   aarch64|arm64) ARCH=arm64 ;;
   *) die "unsupported CPU architecture: $(uname -m) (amd64 and arm64 are supported)" ;;
 esac
+
+# ---- the console's own domain (optional) ------------------------------------
+# The script itself arrives through a pipe (curl | bash), so questions are asked
+# on the terminal directly. No terminal (automation) means no questions.
+have_tty() { ( : </dev/tty ) 2>/dev/null; }
+
+valid_domain() { [[ "$1" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$ ]] && [ "${#1}" -le 253 ]; }
+
+# dns_name is what goes in the "Name" / "Host" box of a DNS panel: the part in
+# front of the zone, or @ for a bare domain (example.com, example.co.uk).
+dns_name() {
+  local d="$1" n
+  n="$(awk -F. '{print NF}' <<<"$d")"
+  case "$d" in
+    *.co.*|*.com.*|*.org.*|*.net.*|*.gov.*|*.ac.*|*.edu.*) if [ "$n" -le 3 ]; then echo "@"; return; fi ;;
+  esac
+  if [ "$n" -le 2 ]; then echo "@"; else echo "${d%%.*}"; fi
+}
+
+server_ip() {
+  if [ -n "${DEPLOYHELPER_TEST_IP:-}" ]; then echo "$DEPLOYHELPER_TEST_IP"; return; fi
+  curl -fsS --max-time 4 https://api.ipify.org 2>/dev/null \
+    || curl -fsS --max-time 4 https://ifconfig.me 2>/dev/null \
+    || hostname -I 2>/dev/null | awk '{print $1}'
+}
+
+# resolve_domain prints the IPv4 address a name points at right now, or nothing.
+resolve_domain() { { getent ahostsv4 "$1" 2>/dev/null | awk 'NR==1 {print $1}'; } || true; }
+
+# web_holder prints the program that already listens on port 80 or 443, if any.
+web_holder() {
+  { ss -ltnp 2>/dev/null | awk '$4 ~ /[:.](80|443)$/' | grep -o 'users:(("[^"]*"' | head -n1 | cut -d'"' -f2; } || true
+}
+
+print_dns_help() {
+  local name zone; name="$(dns_name "$DOMAIN")"
+  if [ "$name" = "@" ]; then zone="$DOMAIN"; else zone="${DOMAIN#*.}"; fi
+  echo
+  printf '\033[1;36m  Point %s at this server\033[0m\n' "$DOMAIN"
+  echo "  At the company that manages the DNS for $zone (your registrar, Cloudflare, ...), add this record:"
+  echo
+  echo "      Type    A"
+  if [ "$name" = "@" ]; then echo "      Name    @"; else echo "      Name    $name        (if the panel wants the full name, use $DOMAIN)"; fi
+  echo "      Value   $SERVER_IP        (this server's IP)"
+  echo "      TTL     Auto (or 300)"
+  echo
+  echo "  On Cloudflare, set the record to \"DNS only\" (grey cloud) so the HTTPS certificate can be issued."
+  echo "  You can add it now, while the install runs; it is checked at the end."
+  echo
+}
+
+ask_domain() {
+  have_tty || return 0
+  local a tries=0
+  printf '\nGive the console its own web address (HTTPS, protected by the password)?\n' >/dev/tty
+  while [ "$tries" -lt 3 ]; do
+    printf 'Domain, like devops.example.com (press Enter to skip): ' >/dev/tty
+    IFS= read -r a </dev/tty || return 0
+    a="$(printf '%s' "$a" | tr 'A-Z' 'a-z' | tr -d ' ')"
+    [ -n "$a" ] || return 0
+    if valid_domain "$a"; then DOMAIN="$a"; return 0; fi
+    warn "that doesn't look like a domain name; try again, or press Enter to skip"
+    tries=$((tries + 1))
+  done
+}
+
+# wait_for_dns checks that the name points at this server. In a terminal it waits
+# for you to add the record; without one it just notes the state and moves on,
+# because Caddy keeps retrying and gets the certificate as soon as DNS is right.
+wait_for_dns() {
+  local got ans
+  while :; do
+    got="$(resolve_domain "$DOMAIN")"
+    if [ -n "$got" ] && [ "$got" = "$SERVER_IP" ]; then say "DNS is set: $DOMAIN -> $got"; return 0; fi
+    if [ -n "$got" ]; then DNS_NOTE="$DOMAIN points at $got, not at this server ($SERVER_IP)"; else DNS_NOTE="$DOMAIN doesn't resolve yet"; fi
+    if have_tty; then
+      echo; warn "$DNS_NOTE"
+      print_dns_help
+      echo "  (If $DOMAIN is on Cloudflare with the orange cloud on, a different address is expected: type go.)" >/dev/tty
+      printf '  Press Enter to check again, or type go to continue anyway: ' >/dev/tty
+      IFS= read -r ans </dev/tty || return 1
+      if [ "$ans" = go ]; then return 1; fi
+    else
+      warn "$DNS_NOTE; continuing. Caddy keeps retrying and gets the certificate once the record exists."
+      return 1
+    fi
+  done
+}
+
+# plan_domain decides what the domain means for this install: it checks the name,
+# makes sure a password will be set (the console is about to face the internet),
+# and shows the DNS record to add.
+plan_domain() {
+  if [ "$NO_DOMAIN" = 1 ]; then DOMAIN=""; return 0; fi
+  if [ -z "$DOMAIN" ] && [ "$TEST" != 1 ]; then ask_domain; fi
+  [ -n "$DOMAIN" ] || return 0
+  DOMAIN="$(printf '%s' "$DOMAIN" | tr 'A-Z' 'a-z')"
+  valid_domain "$DOMAIN" || die "'$DOMAIN' isn't a valid domain name (use something like devops.example.com)"
+  # A domain puts the console on the internet, so the password is not optional.
+  if [ -z "$PASSWORD" ] && [ "$ASK_PASSWORD" != 1 ]; then
+    have_tty || die "a domain puts the console on the internet, so it needs a password: add --password=VALUE (or run this in a terminal and it will ask)"
+    ASK_PASSWORD=1
+  fi
+  if [ "$PUBLIC" = 1 ]; then warn "--public isn't needed with a domain: the console stays on 127.0.0.1 and Caddy serves it over HTTPS"; PUBLIC=0; fi
+  SERVER_IP="$(server_ip)"; SERVER_IP="${SERVER_IP:-YOUR_SERVER_IP}"
+  print_dns_help
+}
+
+SERVER_IP=""
+DNS_NOTE=""
+plan_domain
 
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 for c in curl tar gzip; do command -v "$c" >/dev/null 2>&1 || die "$c is required but not installed"; done
@@ -193,6 +322,28 @@ if [ "$TEST" != 1 ] && [ -n "$TOOLS" ] && [ "$TOOLS" != none ]; then
     || warn "some tools didn't install; you can retry them from the console's System page"
 fi
 
+# Caddy is what serves the domain over HTTPS. Reuse the one that is there; install
+# one only if the server has none and ports 80/443 are free. If another web server
+# holds them, nothing is installed or changed: the instructions at the end show how
+# to point that server at the console.
+CADDY_READY=0
+WEB_HOLDER=""
+if [ -n "$DOMAIN" ] && [ "$TEST" != 1 ]; then
+  if command -v caddy >/dev/null 2>&1; then
+    CADDY_READY=1
+  else
+    WEB_HOLDER="$(web_holder)"
+    if [ -n "$WEB_HOLDER" ]; then
+      warn "ports 80/443 are already used by $WEB_HOLDER, so Caddy isn't added next to it"
+    else
+      say "installing Caddy, which serves $DOMAIN over HTTPS"
+      DEPLOYHELPER_DATA_DIR="$DATA_DIR" DEPLOYHELPER_APPS_DIR="$APPS_DIR" "$BIN" setup --tools caddy \
+        || warn "Caddy didn't install"
+      if command -v caddy >/dev/null 2>&1; then CADDY_READY=1; fi
+    fi
+  fi
+fi
+
 install -d -m 755 "$(dirname "$UNIT")"
 cat > "$UNIT" <<UNITFILE
 [Unit]
@@ -234,16 +385,71 @@ if [ "$READY" != 1 ]; then
   die "the agent didn't come up; the log above says why"
 fi
 
-IP="$(curl -fsS --max-time 4 https://api.ipify.org 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}')"
+IP="${SERVER_IP:-$(server_ip)}"
 IP="${IP:-YOUR_SERVER_IP}"
 LOGIN_USER="${SUDO_USER:-root}"
+
+# Put the console on its domain: the console site goes into Caddy's Caddyfile next
+# to your own sites (which are not touched), Caddy validates it first, and the old
+# file is kept if Caddy refuses.
+DOMAIN_OK=0
+if [ -n "$DOMAIN" ] && [ "$CADDY_READY" = 1 ]; then
+  wait_for_dns || true
+  say "putting the console on https://$DOMAIN"
+  if DEPLOYHELPER_ENV_FILE="$ENV_FILE" "$BIN" domain set "$DOMAIN"; then
+    DOMAIN_OK=1
+  else
+    warn "couldn't set up $DOMAIN in Caddy (the reason is above). The console still works through the SSH tunnel below; retry with:  sudo $BIN domain set $DOMAIN"
+  fi
+fi
 
 echo
 say "deployhelper $VERSION is running"
 echo
 CONFIGURED=0
 if [ -n "$(curl -fsS "http://127.0.0.1:$PORT/api/auth/status" 2>/dev/null | grep -o '"configured":true')" ]; then CONFIGURED=1; fi
-if [ "$PUBLIC" = 1 ]; then
+if [ "$DOMAIN_OK" = 1 ]; then
+  printf '\033[1;32m  Open  https://%s\033[0m\n' "$DOMAIN"
+  echo "  and sign in with the password you set. Nobody gets in without it."
+  if [ -n "$DNS_NOTE" ]; then
+    echo
+    warn "$DNS_NOTE"
+    print_dns_help
+    echo "  Until that record exists the page won't load. Caddy keeps retrying and gets the HTTPS certificate"
+    echo "  by itself once it does (progress: journalctl -u caddy -f). Meanwhile use the SSH tunnel below."
+  else
+    echo "  The first visit can take a few seconds while Caddy finishes the HTTPS certificate."
+  fi
+  echo
+  echo "  From your own computer you can also use an SSH tunnel:"
+  echo "    ssh -L $PORT:127.0.0.1:$PORT $LOGIN_USER@$IP    then  http://localhost:$PORT"
+elif [ -n "$DOMAIN" ]; then
+  if [ -n "$WEB_HOLDER" ]; then
+    printf '\033[1;33m  %s already serves ports 80/443 on this server, so deployhelper did not add Caddy next to it.\033[0m\n' "$WEB_HOLDER"
+  fi
+  echo "  To put the console on https://$DOMAIN, point your existing web server at 127.0.0.1:$PORT."
+  echo "  For nginx, add this server block (then get the certificate with: certbot --nginx -d $DOMAIN):"
+  echo
+  echo "    server {"
+  echo "        listen 80;"
+  echo "        server_name $DOMAIN;"
+  echo "        location / {"
+  echo "            proxy_pass http://127.0.0.1:$PORT;"
+  echo "            proxy_http_version 1.1;"
+  echo "            proxy_set_header Host \$host;"
+  echo "            proxy_set_header X-Forwarded-For \$remote_addr;"
+  echo "            proxy_set_header X-Forwarded-Proto \$scheme;"
+  echo "            proxy_set_header Upgrade \$http_upgrade;"
+  echo "            proxy_set_header Connection \"upgrade\";"
+  echo "        }"
+  echo "    }"
+  echo
+  echo "  (The terminal and live logs need the Upgrade lines. Other web servers: proxy everything to 127.0.0.1:$PORT"
+  echo "  with WebSocket support and pass the visitor's address in X-Forwarded-For.)"
+  echo
+  echo "  Until then, use the SSH tunnel:"
+  echo "    ssh -L $PORT:127.0.0.1:$PORT $LOGIN_USER@$IP    then  http://localhost:$PORT"
+elif [ "$PUBLIC" = 1 ]; then
   echo "  The console is at http://$IP:$PORT"
   if [ "$CONFIGURED" = 1 ]; then
     echo "  Sign in with the password you set. It guards a root terminal, so keep it long"

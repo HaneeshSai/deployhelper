@@ -51,9 +51,14 @@ func main() {
 			os.Exit(runSetup(os.Args[2:]))
 		case "passwd":
 			_ = godotenv.Load()
+			loadServerEnv()
 			os.Exit(main_passwd())
+		case "domain":
+			_ = godotenv.Load()
+			loadServerEnv()
+			os.Exit(runDomain(os.Args[2:], os.Stdout))
 		default:
-			fmt.Fprintf(os.Stderr, "unknown command %q\nusage: deployhelperd [version | setup --tools git,caddy,node,postgres | passwd [--stdin]]\n", os.Args[1])
+			fmt.Fprintf(os.Stderr, "unknown command %q\nusage: deployhelperd [version | setup --tools git,caddy,node,postgres | passwd [--stdin] | domain set <domain>|clear|show]\n", os.Args[1])
 			os.Exit(2)
 		}
 	}

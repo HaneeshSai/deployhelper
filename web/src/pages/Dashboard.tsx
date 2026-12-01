@@ -6,6 +6,7 @@ import LogStream from '../components/LogStream'
 import SudoPrompt from '../components/SudoPrompt'
 import WebhookDomainPanel from '../components/WebhookDomainPanel'
 import AppsFolderPanel from '../components/AppsFolderPanel'
+import ConsoleDomainPanel from '../components/ConsoleDomainPanel'
 
 const INSTALL_EXAMPLE: Record<string, string> = {
   apt: 'apt-get install -y <package>',
@@ -236,6 +237,7 @@ export default function Dashboard() {
       )}
 
       <AppsFolderPanel />
+      <ConsoleDomainPanel />
       <WebhookDomainPanel />
 
       <h2>Add a custom tool</h2>

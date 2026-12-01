@@ -119,6 +119,11 @@ func (s *Server) withHeaders(next http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			h.Set("Cache-Control", "no-store")
 		}
+		// Reached over HTTPS (directly or through Caddy): tell the browser to keep
+		// using it, so the password is never typed on a downgraded connection.
+		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+			h.Set("Strict-Transport-Security", "max-age=31536000")
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -306,10 +311,25 @@ func (l *rateLimiter) exhausted(key string) bool {
 	return w != nil && time.Now().Before(w.reset) && w.n >= l.limit
 }
 
+// clientIP is who is really on the other end, for rate limits and logs. Behind
+// Caddy on this machine every connection arrives from 127.0.0.1 and the visitor
+// is in X-Forwarded-For (Caddy writes it); without this, all visitors would share
+// one limit and a single attacker's wrong guesses would lock the owner out too.
+// The header is believed only when the connection itself comes from this machine,
+// so nobody on the network can fake it, and only its last entry (the one the
+// nearest proxy added) is used.
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			if last := strings.TrimSpace(parts[len(parts)-1]); net.ParseIP(last) != nil {
+				return last
+			}
+		}
 	}
 	return host
 }
