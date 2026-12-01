@@ -182,6 +182,9 @@ func (s *Server) mutateCaddy(w http.ResponseWriter, r *http.Request, what string
 	if !ok {
 		return
 	}
+	// One change to the Caddyfile at a time (also taken by publishing an app's site).
+	s.caddyMu.Lock()
+	defer s.caddyMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 	cur, err := caddycfg.Read(ctx, s.Cfg.CaddyfilePath, pw)

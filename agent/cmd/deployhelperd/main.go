@@ -137,7 +137,10 @@ func main() {
 	}
 
 	cfg := api.Config{
-		AllowedOrigins: splitList(getenv("DEPLOYHELPER_ALLOWED_ORIGINS", "http://localhost:3000,http://localhost:5173")),
+		// Other sites may call the API with the console's cookie only if listed here
+		// (the dev servers, via agent/.env). By default only the console's own
+		// address is accepted, so a production server trusts no localhost origins.
+		AllowedOrigins: splitList(os.Getenv("DEPLOYHELPER_ALLOWED_ORIGINS")),
 		AllowSignup:    getenv("DEPLOYHELPER_ALLOW_SIGNUP", "false") == "true",
 		Paths:          paths,
 		CaddyfilePath:  getenv("DEPLOYHELPER_CADDYFILE", "/etc/caddy/Caddyfile"),
@@ -199,7 +202,17 @@ func main() {
 		}
 	}
 	log.Printf("deployhelper %s listening on %s (data: %s, apps: %s)", version, addr, paths.Data, paths.Apps)
-	if err := http.ListenAndServe(addr, withLogging(mux)); err != nil {
+	// A client that opens a connection and never finishes its request headers
+	// must not be able to hold it (and the agent's resources) forever. Only the
+	// header read and idle time are limited: deploy logs, the terminal and live
+	// logs are long-lived WebSockets and responses that must stay open.
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           withLogging(mux),
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -216,7 +229,7 @@ func splitList(s string) []string {
 
 func withLogging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		log.Printf("%s %s", req.Method, req.URL.Path)
+		log.Printf("%s %q", req.Method, req.URL.Path) // %q: a path can contain line breaks
 		next.ServeHTTP(w, req)
 	})
 }

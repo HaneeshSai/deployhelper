@@ -107,6 +107,22 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 	})
 }
 
+// withHeaders adds the response headers that keep the console from being framed
+// by another site (it has a root terminal), from having its files sniffed, and
+// from leaking its address in a Referer. API answers aren't cached.
+func (s *Server) withHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func isPublicPath(p string) bool {
 	switch p {
 	case "/api/auth/login", "/api/auth/register", "/api/auth/logout", "/api/auth/status", "/api/auth/setup":
@@ -256,6 +272,9 @@ func newRateLimiter(limit int, per time.Duration) *rateLimiter {
 }
 
 func (l *rateLimiter) allow(key string) bool {
+	if l == nil {
+		return true
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
@@ -278,6 +297,9 @@ func (l *rateLimiter) allow(key string) bool {
 // exhausted reports whether key has already used up its allowance in the
 // current window, without counting another hit.
 func (l *rateLimiter) exhausted(key string) bool {
+	if l == nil {
+		return false
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	w := l.hits[key]

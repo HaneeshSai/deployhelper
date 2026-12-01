@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { auth, ApiError, type AuthStatus } from '../api'
 import { Logo } from '../components/Logo'
+import InsecureBanner from '../components/InsecureBanner'
 
 // The sign-in screen for the single owner password. The very first visit, when
 // no password exists yet, asks to choose one instead.
@@ -35,6 +36,7 @@ export default function SignIn({ status, onDone }: { status: AuthStatus; onDone:
     <div className="signin">
       <form className="panel signin-card" onSubmit={submit}>
         <Logo />
+        <InsecureBanner />
         <h3>{first ? 'Choose a password' : 'Sign in'}</h3>
         <p className="muted">
           {first

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -46,9 +47,22 @@ type Server struct {
 
 	limiter     *rateLimiter
 	sudoLimiter *rateLimiter
-	dummyHash   []byte
-	termSlots   chan struct{}
-	logSlots    chan struct{}
+	// failIP and failAll count wrong owner passwords (and wrong setup codes);
+	// hookFail counts webhook calls with a bad signature.
+	failIP   *rateLimiter
+	failAll  *rateLimiter
+	hookFail *rateLimiter
+
+	// One deploy per app at a time: appID -> job id of the running deploy.
+	deployMu  sync.Mutex
+	deploying map[string]string
+	queued    map[string]bool // a deploy was asked for while one ran: run once more after it
+	// Serialises every change to the Caddyfile, so an edit made on the Caddy page
+	// and a site published from an app page can't overwrite each other.
+	caddyMu   sync.Mutex
+	dummyHash []byte
+	termSlots chan struct{}
+	logSlots  chan struct{}
 
 	// Metrics is sampled in the background by main; Units reads systemd stats.
 	Checker *checks.Checker
@@ -67,6 +81,11 @@ func New(database *db.DB, auth *authdb.Store, hub *wsstream.Hub, r *runner.Runne
 		Mux:         http.NewServeMux(),
 		limiter:     newRateLimiter(20, time.Minute),
 		sudoLimiter: newRateLimiter(2, 15*time.Minute),
+		failIP:      newRateLimiter(8, 15*time.Minute),
+		failAll:     newRateLimiter(60, time.Hour),
+		hookFail:    newRateLimiter(30, time.Minute),
+		deploying:   map[string]string{},
+		queued:      map[string]bool{},
 		dummyHash:   dummy,
 		termSlots:   make(chan struct{}, maxTerminals),
 		logSlots:    make(chan struct{}, maxLogStreams),
@@ -76,7 +95,7 @@ func New(database *db.DB, auth *authdb.Store, hub *wsstream.Hub, r *runner.Runne
 		Units:       metrics.NewUnitReader(),
 	}
 	s.routes()
-	s.Handler = s.withCORS(s.withAuth(s.Mux))
+	s.Handler = s.withHeaders(s.withCORS(s.withAuth(s.Mux)))
 	if cfg.AuthDisabled && !cfg.AllowPublicNoAuth {
 		s.Handler = s.withLoopbackHost(s.Handler)
 	}
@@ -654,8 +673,25 @@ func deployScript(a *db.App) string {
 	return b.String()
 }
 
-func (s *Server) runDeploy(a *db.App, trigger string) string {
-	jobID := runner.NewJobID()
+// runDeploy starts a deploy of a in the background and returns its job id. Only
+// one deploy of an app runs at a time (two at once would fight over the same git
+// checkout and build folder). If one is already going, that deploy's job id comes
+// back with started=false and one more deploy is queued to run when it finishes,
+// so a push that arrives mid-deploy is never lost.
+func (s *Server) runDeploy(a *db.App, trigger string) (jobID string, started bool) {
+	s.deployMu.Lock()
+	if s.deploying == nil {
+		s.deploying, s.queued = map[string]string{}, map[string]bool{}
+	}
+	if running, ok := s.deploying[a.ID]; ok {
+		s.queued[a.ID] = true
+		s.deployMu.Unlock()
+		return running, false
+	}
+	jobID = runner.NewJobID()
+	s.deploying[a.ID] = jobID
+	s.deployMu.Unlock()
+
 	dl := &db.DeployLog{ID: uuid.NewString(), AppID: a.ID, JobID: jobID, Trigger: trigger, Status: "running", LogPath: s.Runner.LogPath(jobID)}
 	if err := s.DB.CreateDeployLog(dl); err != nil {
 		log.Printf("save deploy log: %v", err)
@@ -663,6 +699,19 @@ func (s *Server) runDeploy(a *db.App, trigger string) string {
 
 	script := deployScript(a)
 	go func() {
+		defer func() {
+			s.deployMu.Lock()
+			delete(s.deploying, a.ID)
+			again := s.queued[a.ID]
+			delete(s.queued, a.ID)
+			s.deployMu.Unlock()
+			if again {
+				// Re-read the app: its settings may have changed, or it may be gone.
+				if fresh, err := s.DB.GetApp(a.ID); err == nil {
+					s.runDeploy(fresh, "queued")
+				}
+			}
+		}()
 		res := s.Runner.RunScript(context.Background(), jobID, script, "/", append(deployEnv(a), s.gitEnv(a)...))
 		status := "success"
 		if res.Err != nil || res.Code != 0 {
@@ -672,7 +721,7 @@ func (s *Server) runDeploy(a *db.App, trigger string) string {
 			log.Printf("finish deploy log: %v", err)
 		}
 	}()
-	return jobID
+	return jobID, true
 }
 
 func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
@@ -681,8 +730,12 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
-	jobID := s.runDeploy(a, "manual")
-	writeJSON(w, http.StatusAccepted, map[string]string{"status": "deploy started", "jobId": jobID})
+	jobID, started := s.runDeploy(a, "manual")
+	status := "deploy started"
+	if !started {
+		status = "a deploy is already running; another will follow it"
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": status, "jobId": jobID})
 }
 
 func (s *Server) handleWriteSystemd(w http.ResponseWriter, r *http.Request) {
@@ -788,9 +841,16 @@ func verifyGithubSignature(secret string, body []byte, sigHeader string) bool {
 }
 
 func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
+	// Anyone can reach this endpoint, so a source that keeps sending bad calls is
+	// cut off for a minute instead of making the agent hash 5 MB bodies forever.
+	if s.hookFail.exhausted(clientIP(r)) {
+		writeErr(w, http.StatusTooManyRequests, errors.New("too many rejected webhook calls; slow down"))
+		return
+	}
 	id := r.PathValue("id")
 	a, err := s.DB.GetApp(id)
 	if err != nil {
+		s.hookFail.allow(clientIP(r))
 		log.Printf("webhook: unknown app id %q from %s", id, clientIP(r))
 		writeErr(w, http.StatusNotFound, fmt.Errorf("not found"))
 		return
@@ -800,7 +860,8 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if !verifyGithubSignature(a.WebhookSecret, body, r.Header.Get("X-Hub-Signature-256")) {
+	if a.WebhookSecret == "" || !verifyGithubSignature(a.WebhookSecret, body, r.Header.Get("X-Hub-Signature-256")) {
+		s.hookFail.allow(clientIP(r))
 		log.Printf("webhook: rejected for app %s from %s: bad or missing signature (check the secret configured on the git host)", a.Name, clientIP(r))
 		writeErr(w, http.StatusUnauthorized, fmt.Errorf("invalid signature"))
 		return
@@ -823,7 +884,12 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	jobID := s.runDeploy(a, "webhook")
+	jobID, started := s.runDeploy(a, "webhook")
+	if !started {
+		log.Printf("webhook: a deploy of app %s is already running (%s); one more is queued behind it", a.Name, jobID)
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "a deploy is already running; another will follow it", "jobId": jobID})
+		return
+	}
 	log.Printf("webhook: deploy %s started for app %s from %s", jobID, a.Name, clientIP(r))
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "deploy started", "jobId": jobID})
 }

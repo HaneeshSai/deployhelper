@@ -35,9 +35,15 @@ func (s *Server) repoDirFor(name string) string {
 // systemDirs are folders an app should never be put in or under.
 var systemDirs = []string{"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/boot", "/dev", "/proc", "/sys", "/run"}
 
+// folderRe is what an app folder may look like. The path ends up in a systemd
+// unit, a shell script and a Caddyfile, so quotes, spaces, line breaks, `%`, `$`
+// and the like are refused outright rather than escaped in three places.
+var folderRe = regexp.MustCompile(`^/[A-Za-z0-9._@+:/-]+$`)
+
 // checkFolder refuses folders that would be dangerous or pointless as an app
-// location: relative paths, the filesystem root, system folders, and the agent's
-// own data folder (which holds deploy keys and settings).
+// location: relative paths, odd characters, the filesystem root, system folders,
+// and the agent's own data folder (which holds deploy keys and settings). It
+// looks through symbolic links too, so a link can't smuggle one of those in.
 func (s *Server) checkFolder(p string) (string, error) {
 	p = strings.TrimSpace(p)
 	if p == "" {
@@ -50,15 +56,38 @@ func (s *Server) checkFolder(p string) (string, error) {
 	if p == "/" {
 		return "", errors.New("the root folder can't be used")
 	}
-	if p == s.Paths.Data || strings.HasPrefix(p, s.Paths.Data+string(filepath.Separator)) {
-		return "", errors.New("that folder is reserved for deployhelper's own data (keys and settings)")
+	if !folderRe.MatchString(p) || strings.Contains(p, "..") {
+		return "", errors.New("a folder path uses only letters, digits and . _ - @ + : / (no spaces or other symbols)")
 	}
-	for _, d := range systemDirs {
-		if p == d || strings.HasPrefix(p, d+"/") {
-			return "", errors.New(d + " is a system folder; choose somewhere else, such as /srv or your home folder")
+	for _, cand := range folderCandidates(p) {
+		if cand == s.Paths.Data || strings.HasPrefix(cand, s.Paths.Data+string(filepath.Separator)) {
+			return "", errors.New("that folder is reserved for deployhelper's own data (keys and settings)")
+		}
+		for _, d := range systemDirs {
+			if cand == d || strings.HasPrefix(cand, d+"/") {
+				return "", errors.New(d + " is a system folder; choose somewhere else, such as /srv or your home folder")
+			}
 		}
 	}
 	return p, nil
+}
+
+// folderCandidates is p plus where it really points once symbolic links are
+// followed. The nearest part that exists is resolved, so a folder that isn't
+// created yet under a symlinked parent is still caught.
+func folderCandidates(p string) []string {
+	out := []string{p}
+	rest := ""
+	for cur := p; cur != "/" && cur != "."; cur = filepath.Dir(cur) {
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			if real != cur {
+				out = append(out, filepath.Join(real, rest))
+			}
+			break
+		}
+		rest = filepath.Join(filepath.Base(cur), rest)
+	}
+	return out
 }
 
 // managedFolder returns the <apps>/<name> folder deployhelper created for an

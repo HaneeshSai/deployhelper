@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"deployhelper/agent/internal/ownerauth"
@@ -21,6 +23,48 @@ func (s *Server) authMode() string {
 	}
 	return "accounts"
 }
+
+// localSetupAllowed says whether the first password may be chosen without the
+// setup code. Only when the panel listens on loopback AND this request really
+// came to a loopback name directly. A page on another site can make a browser
+// send requests to a name that resolves to 127.0.0.1 (DNS rebinding), and a
+// reverse proxy on this machine makes outside visitors look local; both are
+// recognised by a non-loopback Host or by forwarding headers, and both then need
+// the code from the agent's log.
+func (s *Server) localSetupAllowed(r *http.Request) bool {
+	if !s.Cfg.LoopbackOnly {
+		return false
+	}
+	for _, h := range []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Real-Ip", "Forwarded"} {
+		if r.Header.Get(h) != "" {
+			return false
+		}
+	}
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(strings.ToLower(host), "[]")
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// tooManyFailures reports whether password guessing has been going on: too
+// many wrong passwords from this address, or from everywhere. A signed-in
+// browser isn't affected, so the owner can't be locked out of a live session.
+func (s *Server) tooManyFailures(r *http.Request) bool {
+	return s.failIP.exhausted(clientIP(r)) || s.failAll.exhausted("all")
+}
+
+func (s *Server) noteFailure(r *http.Request) {
+	s.failIP.allow(clientIP(r))
+	s.failAll.allow("all")
+}
+
+var errLocked = errors.New("too many wrong attempts; wait a few minutes and try again")
 
 func (s *Server) ownerSignedIn(r *http.Request) (bool, error) {
 	c, err := r.Cookie(sessionCookie)
@@ -79,7 +123,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		out["configured"] = configured
 		out["signedIn"] = ok
 		// First-time setup from another machine needs the code from the agent's log.
-		out["needsSetupCode"] = !configured && !s.Cfg.LoopbackOnly
+		out["needsSetupCode"] = !configured && !s.localSetupAllowed(r)
 	default:
 		u, _ := s.sessionUser(r)
 		out["signedIn"] = u != nil
@@ -92,6 +136,10 @@ func (s *Server) handleOwnerLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusTooManyRequests, errors.New("too many attempts, try again in a minute"))
 		return
 	}
+	if s.tooManyFailures(r) {
+		writeErr(w, http.StatusTooManyRequests, errLocked)
+		return
+	}
 	req, ok := readPasswordReq(w, r)
 	if !ok {
 		return
@@ -101,6 +149,7 @@ func (s *Server) handleOwnerLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, errors.New("no password is set yet; choose one first"))
 		return
 	case errors.Is(err, ownerauth.ErrBadLogin):
+		s.noteFailure(r)
 		writeErr(w, http.StatusUnauthorized, errors.New("incorrect password"))
 		return
 	case err != nil:
@@ -134,6 +183,10 @@ func (s *Server) handleOwnerSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusTooManyRequests, errors.New("too many attempts, try again in a minute"))
 		return
 	}
+	if s.tooManyFailures(r) {
+		writeErr(w, http.StatusTooManyRequests, errLocked)
+		return
+	}
 	req, ok := readPasswordReq(w, r)
 	if !ok {
 		return
@@ -147,15 +200,20 @@ func (s *Server) handleOwnerSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, ownerauth.ErrAlreadySet)
 		return
 	}
-	if !s.Cfg.LoopbackOnly {
+	if !s.localSetupAllowed(r) {
 		if err := s.Cfg.Owner.CheckSetupCode(r.Context(), req.Code); err != nil {
+			s.noteFailure(r)
 			writeErr(w, http.StatusForbidden, errors.New("enter the setup code shown in the agent's log (journalctl -u deployhelper-agent) or in the data folder's setup-code file"))
 			return
 		}
 	}
-	if err := s.Cfg.Owner.Set(r.Context(), req.Password); err != nil {
+	if err := s.Cfg.Owner.SetIfUnset(r.Context(), req.Password); err != nil {
 		if errors.Is(err, ownerauth.ErrWeak) {
 			writeErr(w, http.StatusBadRequest, err)
+			return
+		}
+		if errors.Is(err, ownerauth.ErrAlreadySet) {
+			writeErr(w, http.StatusConflict, err)
 			return
 		}
 		log.Printf("owner set password: %v", err)
@@ -175,11 +233,16 @@ func (s *Server) handleOwnerPassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusTooManyRequests, errors.New("too many attempts, try again in a minute"))
 		return
 	}
+	if s.tooManyFailures(r) {
+		writeErr(w, http.StatusTooManyRequests, errLocked)
+		return
+	}
 	req, ok := readPasswordReq(w, r)
 	if !ok {
 		return
 	}
 	if err := s.Cfg.Owner.Check(r.Context(), req.CurrentPassword); err != nil {
+		s.noteFailure(r)
 		writeErr(w, http.StatusUnauthorized, errors.New("the current password is incorrect"))
 		return
 	}

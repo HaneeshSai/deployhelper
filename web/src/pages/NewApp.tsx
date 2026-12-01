@@ -161,6 +161,8 @@ export default function NewApp() {
           <span className="hint">
             Leave empty to use the default apps folder (<code>{appsDir || '…'}</code>, changeable on the System page). Or choose any
             folder: the code is checked out straight into it, so it must be empty or already be a checkout of this repository.
+            Every deploy resets that checkout to the branch on the git host, so changes you haven't pushed are discarded.
+            Paths use letters, digits and <code>. _ - @ + :</code> only.
           </span>
         </label>
         <label>

@@ -111,6 +111,29 @@ func (s *Store) Set(ctx context.Context, pw string) error {
 	return nil
 }
 
+// SetIfUnset stores the password only when none exists, atomically, so two
+// simultaneous first-time setups can't both succeed (the second one would
+// otherwise silently replace the first's password). It returns ErrAlreadySet if
+// someone got there first.
+func (s *Store) SetIfUnset(ctx context.Context, pw string) error {
+	if err := ValidPassword(pw); err != nil {
+		return err
+	}
+	h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO owner (id, password_hash) VALUES (1, ?)`, string(h))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrAlreadySet
+	}
+	s.ClearSetupCode()
+	return nil
+}
+
 // Check verifies a password without starting a session.
 func (s *Store) Check(ctx context.Context, pw string) error {
 	var hash string

@@ -21,7 +21,11 @@ Latest release: `2026.09.24-1705`, live at https://deployhelper.haneesh.site.
 ## Login and existing servers
 
 - Owner password login: one password, bcrypt-hashed in SQLite, no Postgres needed. Set it with `install.sh --password`, `deployhelperd passwd [--stdin]`, or on first visit; changeable from the console. Sign-in screen, change-password dialog, 30-day sessions that a password change ends.
-- First-visit setup on a network-reachable panel needs a one-time setup code (log + `<data>/setup-code`); loopback needs none.
+- First-visit setup on a network-reachable panel needs a one-time setup code (log + `<data>/setup-code`). On loopback it needs none, but only for a request that really came to a loopback name with no proxy headers, so DNS rebinding and a reverse proxy on the same machine can't claim the first password. Choosing it is atomic: two simultaneous setups can't both succeed.
+- Password guessing is limited: 8 wrong passwords per address per 15 minutes and 60 overall per hour (a signed-in browser is unaffected).
+- Hardening: anti-framing, no-sniff and no-referrer headers and no caching of API answers; header-read and idle timeouts against slow clients; request paths are quoted in the log; the CORS allow-list is empty unless `DEPLOYHELPER_ALLOWED_ORIGINS` is set; a banner warns when the console is used over plain HTTP from another machine.
+- Deploys: one per app at a time; a push during a deploy queues exactly one more run behind it. Webhook sources that keep sending bad signatures are cut off for a minute.
+- Start commands are escaped for systemd (`%` and `$` doubled), so `date +%Y` or `$PORT` in a start command reaches the shell intact. App folders are limited to safe characters and checked through symlinks. Caddyfile writes (Caddy page and app publishing) are serialised.
 - Services page: every systemd service with state, boot state, unit file, details, start/stop/restart/reload/enable/disable and live log; guard rails for the console itself, ssh, dbus and networking.
 - Caddy page: parses the real Caddyfile (hand-written sites too), maps sites to apps, edits/adds/removes hand-written blocks or the whole file, with validate + backup + rollback, backups list and restore.
 - Databases discovery: PostgreSQL, MySQL/MariaDB, Redis and MongoDB detected (installed, running, port, public or local), plus SQLite files in app folders.

@@ -50,7 +50,16 @@ RestartSec=3
 %s
 [Install]
 WantedBy=multi-user.target
-`, a.Name, a.Workdir, a.StartCmd, envLine)
+`, a.Name, unitEscape(a.Workdir), unitEscape(a.StartCmd), envLine)
+}
+
+// unitEscape protects a value from systemd's own expansion. In a unit file `%`
+// starts a specifier (%n, %i, %Y...: a start command like `date +%Y` would stop
+// the unit from loading) and `$` starts a variable that systemd substitutes
+// before the shell ever sees it. Doubling them hands the text through untouched,
+// so bash expands $PORT and friends itself from the unit's environment.
+func unitEscape(v string) string {
+	return strings.NewReplacer("%", "%%", "$", "$$").Replace(v)
 }
 
 // Write generates the unit file to UnitDir(). It does not touch systemd

@@ -15,6 +15,7 @@ import DatabaseView from './pages/DatabaseView'
 import Services from './pages/Services'
 import Caddy from './pages/Caddy'
 import SignIn from './pages/SignIn'
+import InsecureBanner from './components/InsecureBanner'
 import ChangePassword from './components/ChangePassword'
 
 const TerminalPage = lazy(() => import('./pages/Terminal'))
@@ -145,6 +146,7 @@ export default function App() {
       </aside>
       <main className="content">
         <div className="page">
+          <InsecureBanner />
           {/* Keyed by path so moving to another page clears a crashed one. */}
           <ErrorBoundary key={location.pathname}>
           <Routes>

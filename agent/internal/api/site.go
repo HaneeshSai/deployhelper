@@ -297,6 +297,9 @@ func (s *Server) domainOwner(domain, exceptApp string) (string, error) {
 // applyCaddy rewrites the managed section of the Caddyfile from every app's
 // saved site (optionally leaving one app out) and reloads Caddy.
 func (s *Server) applyCaddy(ctx context.Context, sudoPassword, skipID string) (*caddycfg.Result, error) {
+	// Serialised with edits made on the Caddy page, so neither overwrites the other.
+	s.caddyMu.Lock()
+	defer s.caddyMu.Unlock()
 	sites, err := s.caddySites(skipID)
 	if err != nil {
 		return nil, err

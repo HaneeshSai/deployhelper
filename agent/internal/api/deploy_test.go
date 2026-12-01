@@ -53,7 +53,7 @@ func newDeployServer(t *testing.T) *Server {
 // deployAndWait runs a real deploy and returns its final status and log text.
 func deployAndWait(t *testing.T, s *Server, a *db.App) (status, logText string) {
 	t.Helper()
-	jobID := s.runDeploy(a, "manual")
+	jobID, _ := s.runDeploy(a, "manual")
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
 		logs, err := s.DB.ListDeployLogs(a.ID)
