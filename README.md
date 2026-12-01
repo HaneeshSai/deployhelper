@@ -301,7 +301,7 @@ port first can't claim it. On loopback no code is needed.
 deployhelper doesn't only manage what it created. Several pages read the server as
 it is:
 
-- **Services** lists every systemd service (yours, deployhelper's and the
+- **Backends & services** lists every systemd service (your backend apps live here; yours, deployhelper's and the
   distro's) with its state and whether it starts at boot. Pick one to start,
   stop, restart, reload, enable or disable it, read its unit file and follow its
   live log. Tabs separate the services someone wrote by hand from the ones
@@ -325,8 +325,6 @@ it is:
   git as root inside a folder somebody else owns can let that folder's own config run
   commands. A token pasted into a remote URL is removed before anything is shown.
   Below the found sites are the apps deployhelper itself deploys.
-- **Backends & services** (the old "Services") lists every systemd service, whoever
-  created it, which is where your backend apps live.
 - **Databases** has a "Found on this server" panel: which of PostgreSQL,
   MySQL/MariaDB, Redis and MongoDB are installed or running, their port and
   whether they're open to the internet, and the SQLite files in your app folders
