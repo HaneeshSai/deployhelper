@@ -376,8 +376,10 @@ systemctl enable deployhelper-agent >/dev/null 2>&1
 systemctl restart deployhelper-agent
 
 READY=0
+# /api/auth/status answers without a sign-in. (Any other API path answers 401 now
+# that the console has a password, which would look like "not up".)
 for _ in $(seq 1 30); do
-  if curl -fsS "http://127.0.0.1:$PORT/api/system/info" >/dev/null 2>&1; then READY=1; break; fi
+  if curl -fsS "http://127.0.0.1:$PORT/api/auth/status" >/dev/null 2>&1; then READY=1; break; fi
   sleep 1
 done
 if [ "$READY" != 1 ]; then
