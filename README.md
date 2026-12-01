@@ -321,9 +321,11 @@ it is:
   issues, stars. Every call is kept in a per-app delivery log (the app page, "Recent
   deliveries") so "GitHub says delivered but nothing happened" can be explained. The address
   GitHub calls is the webhook domain if you set one (best: it forwards only `/webhooks/*`),
-  otherwise the console domain. Git access for these projects defaults to **this server's own
-  git access** (root's SSH key and stored credentials), exactly like a hand-made script run
-  as root, so nothing new is needed on GitHub.
+  otherwise the console domain. Git access for these projects defaults to **the git access already
+  on the server**: the deploy runs as the user who owns the project's folder, so it uses that
+  user's SSH key and stored credentials, exactly as a `git pull` by hand does, and nothing new
+  is needed on GitHub. (If only root had working credentials, choose a deploy key on the app's
+  page instead.)
 - **Backends & services** lists every systemd service (your backend apps live here; yours, deployhelper's and the
   distro's) with its state and whether it starts at boot. Pick one to start,
   stop, restart, reload, enable or disable it, read its unit file and follow its

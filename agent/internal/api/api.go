@@ -915,7 +915,8 @@ func verifyGithubSignature(secret string, body []byte, sigHeader string) bool {
 }
 
 // outsiderEvent reports whether a GitHub event can be caused by someone without
-// write access to the repository.
+// write access to the repository. (The webhook is stricter than this list: only a push deploys,
+// so these are ignored along with every other kind of event.)
 func outsiderEvent(event string) bool {
 	switch event {
 	case "star", "watch", "fork", "issues", "issue_comment", "commit_comment", "discussion", "discussion_comment":
@@ -1001,7 +1002,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	if event != "push" {
 		note("ignored", "not a push event ("+event+"); the webhook can be set to send only push events")
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored, not a push event"})
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored, this event doesn't deploy"})
 		return
 	}
 

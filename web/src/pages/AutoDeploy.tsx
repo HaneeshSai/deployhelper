@@ -243,7 +243,7 @@ export default function AutoDeploy() {
             <label className="check" style={{ margin: 0 }}>
               Git access:{' '}
               <select value={access} onChange={(e) => setAccess(e.target.value as AccessMethod)}>
-                <option value="system">This server's own git access (same as your current scripts)</option>
+                <option value="system">Git access already on this server (the folder owner's SSH key / credentials)</option>
                 <option value="none">Public repositories only</option>
               </select>
             </label>

@@ -28,9 +28,10 @@ const (
 	None  Method = "none"  // public repository
 	SSH   Method = "ssh"   // per-app deploy key
 	Token Method = "token" // HTTPS access token
-	// System uses the server's own git access, as a person logged in as root would: root's
-	// SSH keys and stored credentials. It is what a hand-made deploy script already relies
-	// on, so an existing project keeps working without new keys on GitHub. Nothing is isolated.
+	// System uses the git access already on the server: the SSH keys and stored credentials of
+	// whoever runs git (for an adopted project, the user who owns its folder). It is what a
+	// pull by hand relies on, so an existing project keeps working without new keys on GitHub.
+	// Nothing is isolated.
 	System Method = "system"
 )
 

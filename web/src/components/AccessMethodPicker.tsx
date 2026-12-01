@@ -14,8 +14,8 @@ const OPTIONS: { value: AccessMethod; title: string; desc: string }[] = [
   },
   {
     value: 'system',
-    title: 'This server’s own git access',
-    desc: 'Uses what root already has here (its SSH key and stored credentials), the way a hand-made deploy script does. Nothing new to set up on GitHub.',
+    title: 'Git access already on this server',
+    desc: 'Uses the SSH key and stored credentials already on this server. For an existing project that is the user who owns its folder, the way pulling by hand works. Nothing new to set up on GitHub.',
   },
 ]
 
