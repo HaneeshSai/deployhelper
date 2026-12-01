@@ -74,7 +74,7 @@ export default function App() {
               <rect x="2" y="9" width="5" height="5" rx="1" />
               <rect x="9" y="9" width="5" height="5" rx="1" />
             </svg>
-            <span>Apps</span>
+            <span>Sites &amp; apps</span>
           </NavLink>
           <NavLink to="/metrics">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -100,7 +100,7 @@ export default function App() {
               <circle cx="8" cy="8" r="2.2" />
               <path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M3.8 12.2l1.1-1.1M11.1 4.9l1.1-1.1" />
             </svg>
-            <span>Services</span>
+            <span>Backends</span>
           </NavLink>
           <NavLink to="/caddy">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">

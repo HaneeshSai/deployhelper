@@ -350,3 +350,58 @@ export type DirListing = {
 }
 
 export type AppsDir = { path: string; default: string; custom: boolean }
+
+// ---- sites found in the Caddyfile ----
+
+export type SiteProject = {
+  buildDir: string
+  buildExists: boolean
+  hasIndex: boolean
+  builtAt: string
+  projectDir: string
+  outputDir: string
+  framework: string
+  buildCmd: string
+  packageName: string
+  isGit: boolean
+  repoUrl: string
+  repoWebUrl: string
+  branch: string
+  commit: string
+  updatedAt: string
+  updatedBy: string
+  notes: string[]
+}
+
+export type SiteUpstream = {
+  target: string
+  port: number
+  local: boolean
+  found: boolean
+  process: string
+  unit: string
+  userUnit: string
+  docker: boolean
+  public: boolean
+}
+
+export type DiscoveredSite = {
+  addresses: string[]
+  kind: 'frontend' | 'backend' | 'frontend+backend' | 'redirect' | 'other'
+  managed: boolean
+  app?: string
+  appId?: string
+  features: string[]
+  projects: SiteProject[]
+  upstreams: SiteUpstream[]
+  redirects: string[]
+}
+
+export type SitesScan = {
+  installed: boolean
+  running: boolean
+  path: string
+  exists: boolean
+  problem?: string
+  sites: DiscoveredSite[]
+}

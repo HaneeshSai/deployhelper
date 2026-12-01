@@ -132,6 +132,7 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("POST /api/firewall/remove", s.handleFirewallRemove)
 	s.Mux.HandleFunc("POST /api/firewall/enable", s.handleFirewallEnable)
 	s.Mux.HandleFunc("POST /api/firewall/disable", s.handleFirewallDisable)
+	s.Mux.HandleFunc("POST /api/sites/scan", s.handleSitesScan)
 	s.Mux.HandleFunc("POST /api/caddy/scan", s.handleCaddyScan)
 	s.Mux.HandleFunc("POST /api/caddy/blocks/add", s.handleCaddyAddBlock)
 	s.Mux.HandleFunc("POST /api/caddy/blocks/edit", s.handleCaddyEditBlock)

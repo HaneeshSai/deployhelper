@@ -88,10 +88,12 @@ export default function Services() {
 
   return (
     <div>
-      <h1>Services</h1>
+      <h1>Backends &amp; services</h1>
       <p className="muted">
-        Every systemd service on this server, including ones deployhelper didn't create. Start, stop, restart, enable at
-        boot, read the unit file and follow the live log.
+        Your backend apps run on this server as systemd services, along with everything else the system runs (databases, web
+        servers, ssh). They're all listed here, including ones deployhelper didn't create. Start, stop, restart, enable at
+        boot, read the unit file and follow the live log. To see which website each backend belongs to, open{' '}
+        <Link className="link" to="/apps">Sites &amp; apps</Link>.
       </p>
       {loadError && <p className="error">{loadError}</p>}
 

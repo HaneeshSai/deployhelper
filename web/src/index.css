@@ -642,3 +642,10 @@ label.check input { width: auto; }
 .code-edit { width: 100%; font-family: var(--font-mono); font-size: 12px; line-height: 1.5; background: var(--bg-1); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; resize: vertical; tab-size: 4; }
 .caddy-head { display: flex; flex-direction: column; gap: 12px; }
 .caddy-head code { word-break: break-all; }
+
+/* sites found in the Caddyfile */
+.site-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(480px, 1fr)); gap: 16px; margin-bottom: 8px; }
+@media (max-width: 600px) { .site-grid { grid-template-columns: 1fr; } }
+.site-grid .panel { margin-bottom: 0; min-width: 0; }
+.site-grid .kv th { width: 120px; }
+.site-title { font-size: 15px; font-weight: 700; word-break: break-all; }

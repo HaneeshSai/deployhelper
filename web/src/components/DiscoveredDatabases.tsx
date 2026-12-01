@@ -66,7 +66,7 @@ export default function DiscoveredDatabases({ onManagePostgres }: { onManagePost
           )}
           <p className="muted">
             PostgreSQL can be managed right here once connected. The others are shown so you know what's running and whether
-            it's open to the internet; start, stop and read their logs on the Services page.
+            it's open to the internet; start, stop and read their logs on the Backends & services page.
           </p>
 
           <h4>SQLite files</h4>

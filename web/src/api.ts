@@ -31,6 +31,7 @@ import type {
   DbDiscovery,
   DirListing,
   AppsDir,
+  SitesScan,
 } from './types'
 
 const SITE_URL = import.meta.env.VITE_SITE_URL ?? 'http://localhost:3000'
@@ -179,6 +180,10 @@ export const caddy = {
   reload: (sudoPassword?: string) => request<{ status: string }>('/api/caddy/reload', post(sudoPassword ? { sudoPassword } : undefined)),
   backups: () => request<CaddyBackup[]>('/api/caddy/backups'),
   restore: (name: string, sudoPassword?: string) => request<CaddyChange>('/api/caddy/restore', post({ name, sudoPassword })),
+}
+
+export const sites = {
+  scan: (sudoPassword?: string) => request<SitesScan>('/api/sites/scan', post(sudoPassword ? { sudoPassword } : undefined)),
 }
 
 export const discovery = {

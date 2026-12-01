@@ -298,7 +298,7 @@ port first can't claim it. On loopback no code is needed.
 
 ## Managing what is already on the server
 
-deployhelper doesn't only manage what it created. Four pages read the server as
+deployhelper doesn't only manage what it created. Several pages read the server as
 it is:
 
 - **Services** lists every systemd service (yours, deployhelper's and the
@@ -314,6 +314,19 @@ it is:
   publishing: `caddy validate`, a backup (restorable from the Backups button), and
   an automatic rollback if the reload fails. Sites deployhelper wrote for its own
   apps are shown read-only; they're regenerated from each app's Publish settings.
+- **Sites & apps** reads the Caddyfile and shows what is behind every site. For a
+  frontend (a site that serves files) it finds the build folder, the project it
+  came from, what it is built with (React with Vite, Create React App, Next.js, Vue,
+  plain HTML, ...), and the git repository behind it: the GitHub page, branch,
+  commit and when it was last updated on this server. For a backend (a proxy to a
+  port) it finds the program listening there and the systemd service that runs it,
+  and flags a proxy to a port nothing listens on. This is read from the files
+  (`.git/config`, `HEAD`, `package.json`); git itself is never run, because running
+  git as root inside a folder somebody else owns can let that folder's own config run
+  commands. A token pasted into a remote URL is removed before anything is shown.
+  Below the found sites are the apps deployhelper itself deploys.
+- **Backends & services** (the old "Services") lists every systemd service, whoever
+  created it, which is where your backend apps live.
 - **Databases** has a "Found on this server" panel: which of PostgreSQL,
   MySQL/MariaDB, Redis and MongoDB are installed or running, their port and
   whether they're open to the internet, and the SQLite files in your app folders
