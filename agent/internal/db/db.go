@@ -74,6 +74,7 @@ func (d *DB) migrate() error {
 		{"apps", "access_user", "TEXT NOT NULL DEFAULT ''"},
 		{"apps", "access_token", "TEXT NOT NULL DEFAULT ''"},
 		{"apps", "site_json", "TEXT NOT NULL DEFAULT ''"},
+		{"apps", "adopt_json", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := d.addColumnIfMissing(c.table, c.column, c.decl); err != nil {
 			return err

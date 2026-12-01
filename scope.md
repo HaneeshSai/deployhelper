@@ -24,7 +24,7 @@ Items are grouped by area; the "Next up" list is the suggested order.
 - Failure notifications (email, Slack, Discord, generic webhook).
 - GitLab and Bitbucket webhook signatures (GitHub's HMAC only, so far).
 - The webhook domain currently needs a plain manual A record, same as an app; no automation.
-- Adopt an existing hand-written Caddy site or systemd service as an app (they are listed and editable now, but not yet deployable).
+- Adopt an existing systemd service (a backend) as an app. Hand-written frontend sites can be adopted from the Sites page; backends are listed but not yet deployable from here.
 - Order deploy history by row id (timestamps are second-resolution).
 - Build on push to other branches (preview deploys).
 - Cron jobs and background workers as first-class app types.

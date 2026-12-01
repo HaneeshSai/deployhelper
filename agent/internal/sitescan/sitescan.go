@@ -16,9 +16,13 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -33,6 +37,8 @@ type Project struct {
 	OutputDir   string `json:"outputDir"`   // the build folder relative to it, such as dist
 	Framework   string `json:"framework"`   // "React (Vite)", "Plain HTML", ...
 	BuildCmd    string `json:"buildCmd"`    // the project's own build script, if it has one
+	InstallCmd  string `json:"installCmd"`  // how to install its dependencies, from its lockfile
+	NodeSetup   string `json:"nodeSetup"`   // lines that make node available when it is only in the owner's nvm
 	PackageName string `json:"packageName"` // name in package.json
 
 	IsGit      bool   `json:"isGit"`
@@ -187,12 +193,15 @@ func Inspect(root string) Project {
 	if pkgDir != "" {
 		var ok bool
 		pkg, ok = readPackage(pkgDir)
+		install, build := commandsFor(pkgDir)
 		if ok && pkg != nil {
 			pr.PackageName = pkg.Name
 			if b := strings.TrimSpace(pkg.Scripts["build"]); b != "" {
-				pr.BuildCmd = "npm run build"
+				pr.BuildCmd = build
 			}
 		}
+		pr.InstallCmd = install
+		pr.NodeSetup = nodeSetupFor(pkgDir)
 		pr.Framework = framework(pkg)
 	} else if pr.HasIndex {
 		pr.Framework = "Plain HTML"
@@ -363,4 +372,57 @@ func CleanRepoURL(raw string) (clean, web string) {
 		web = "https://" + host + "/" + path
 	}
 	return clean, web
+}
+
+// commandsFor picks the install and build commands from the lockfile the project
+// already has, so a deploy installs exactly what its owner does.
+func commandsFor(dir string) (install, build string) {
+	exists := func(name string) bool { _, err := os.Stat(filepath.Join(dir, name)); return err == nil }
+	switch {
+	case exists("pnpm-lock.yaml"):
+		return "pnpm install --frozen-lockfile", "pnpm run build"
+	case exists("yarn.lock"):
+		return "yarn install --frozen-lockfile", "yarn build"
+	case exists("package-lock.json"), exists("npm-shrinkwrap.json"):
+		return "npm ci", "npm run build"
+	}
+	return "npm install", "npm run build"
+}
+
+// npmOnPath and homeOf are variables so tests can stand in for the machine.
+var (
+	npmOnPath = func() bool { _, err := exec.LookPath("npm"); return err == nil }
+	homeOf    = func(uid int) string {
+		u, err := user.LookupId(strconv.Itoa(uid))
+		if err != nil {
+			return ""
+		}
+		return u.HomeDir
+	}
+)
+
+// nodeSetupFor returns the lines that make node and npm available to a deploy
+// when they exist only in the folder owner's nvm: the agent runs as root, which has
+// no nvm, so without them the first deploy would die with "npm: command not found".
+func nodeSetupFor(dir string) string {
+	if npmOnPath() {
+		return ""
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return ""
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return ""
+	}
+	home := homeOf(int(st.Uid))
+	if home == "" {
+		return ""
+	}
+	nvm := filepath.Join(home, ".nvm")
+	if _, err := os.Stat(filepath.Join(nvm, "nvm.sh")); err != nil || !filepath.IsAbs(nvm) || strings.ContainsAny(nvm, " \t\n\"'$`\\") {
+		return ""
+	}
+	return "export NVM_DIR=" + nvm + "\n. \"$NVM_DIR/nvm.sh\""
 }

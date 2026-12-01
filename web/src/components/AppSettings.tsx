@@ -50,7 +50,7 @@ export default function AppSettings({
             <tr><td>Branch</td><td>{app.branch}</td></tr>
             <tr><td>Runtime</td><td>{RUNTIME_OPTIONS.find((o) => o.value === app.runtime)?.label ?? app.runtime}</td></tr>
             <tr><td>Folder</td><td>{app.workdir}</td></tr>
-            <tr><td>Install cmd</td><td>{app.installCmd || '—'}</td></tr>
+            <tr><td>Install cmd</td><td style={{ whiteSpace: 'pre-wrap' }}>{app.installCmd || '—'}</td></tr>
             <tr><td>Build cmd</td><td>{app.buildCmd || '—'}</td></tr>
             <tr><td>Start cmd</td><td>{app.startCmd || '—'}</td></tr>
             <tr><td>Port</td><td>{app.port || '—'}</td></tr>
@@ -80,11 +80,12 @@ export default function AppSettings({
       </label>
       <label>
         Install command
-        <input value={draft.installCmd} onChange={(e) => set('installCmd', e.target.value)} />
+        <textarea className="code-edit" rows={2} spellCheck={false} value={draft.installCmd} onChange={(e) => set('installCmd', e.target.value)} />
+        <span className="hint">One command per line; a line that fails stops the deploy.</span>
       </label>
       <label>
         Build command
-        <input value={draft.buildCmd} onChange={(e) => set('buildCmd', e.target.value)} />
+        <textarea className="code-edit" rows={2} spellCheck={false} value={draft.buildCmd} onChange={(e) => set('buildCmd', e.target.value)} />
       </label>
       {!isStatic && (
         <>

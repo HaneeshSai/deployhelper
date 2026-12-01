@@ -257,3 +257,71 @@ func TestListenersAreMatchedToTheirServiceOrContainer(t *testing.T) {
 		t.Error("a port nothing listens on was found")
 	}
 }
+
+func TestInstallAndBuildCommandsFollowTheProjectsLockfile(t *testing.T) {
+	cases := map[string][2]string{
+		"pnpm-lock.yaml":    {"pnpm install --frozen-lockfile", "pnpm run build"},
+		"yarn.lock":         {"yarn install --frozen-lockfile", "yarn build"},
+		"package-lock.json": {"npm ci", "npm run build"},
+		"":                  {"npm install", "npm run build"},
+	}
+	for lock, want := range cases {
+		proj := t.TempDir()
+		write(t, filepath.Join(proj, "package.json"), `{"scripts":{"build":"vite build"},"dependencies":{"react":"18"}}`)
+		write(t, filepath.Join(proj, "dist", "index.html"), "x")
+		if lock != "" {
+			write(t, filepath.Join(proj, lock), "")
+		}
+		p := Inspect(filepath.Join(proj, "dist"))
+		if p.InstallCmd != want[0] || p.BuildCmd != want[1] {
+			t.Errorf("lockfile %q -> install %q build %q, want %v", lock, p.InstallCmd, p.BuildCmd, want)
+		}
+	}
+	// A project with no build script has no build command to suggest.
+	proj := t.TempDir()
+	write(t, filepath.Join(proj, "package.json"), `{"dependencies":{"react":"18"}}`)
+	write(t, filepath.Join(proj, "dist", "index.html"), "x")
+	if p := Inspect(filepath.Join(proj, "dist")); p.BuildCmd != "" {
+		t.Errorf("no build script, but build command = %q", p.BuildCmd)
+	}
+}
+
+// The agent runs deploys as root, which usually has no nvm. When node lives only in
+// the folder owner's nvm, the suggested commands must load it, or the first deploy
+// fails with "npm: command not found".
+func TestNodeInTheOwnersNvmIsLoadedForDeploys(t *testing.T) {
+	oldNpm, oldHome := npmOnPath, homeOf
+	defer func() { npmOnPath, homeOf = oldNpm, oldHome }()
+
+	home := t.TempDir()
+	write(t, filepath.Join(home, ".nvm", "nvm.sh"), "# nvm")
+	proj := filepath.Join(t.TempDir(), "web")
+	write(t, filepath.Join(proj, "package.json"), `{"dependencies":{"react":"18"}}`)
+	write(t, filepath.Join(proj, "dist", "index.html"), "x")
+
+	homeOf = func(int) string { return home }
+	npmOnPath = func() bool { return false }
+	p := Inspect(filepath.Join(proj, "dist"))
+	if want := "export NVM_DIR=" + filepath.Join(home, ".nvm") + "\n. \"$NVM_DIR/nvm.sh\""; p.NodeSetup != want {
+		t.Errorf("nodeSetup = %q, want %q", p.NodeSetup, want)
+	}
+
+	npmOnPath = func() bool { return true }
+	if p := Inspect(filepath.Join(proj, "dist")); p.NodeSetup != "" {
+		t.Errorf("npm is on the PATH, so nothing needs loading: %q", p.NodeSetup)
+	}
+
+	npmOnPath = func() bool { return false }
+	homeOf = func(int) string { return t.TempDir() } // an owner with no nvm
+	if p := Inspect(filepath.Join(proj, "dist")); p.NodeSetup != "" {
+		t.Errorf("no nvm for the owner: %q", p.NodeSetup)
+	}
+
+	// A home folder name that could break out of a shell line is never used.
+	weird := filepath.Join(t.TempDir(), "my home;reboot")
+	write(t, filepath.Join(weird, ".nvm", "nvm.sh"), "# nvm")
+	homeOf = func(int) string { return weird }
+	if p := Inspect(filepath.Join(proj, "dist")); p.NodeSetup != "" {
+		t.Errorf("an unsafe home folder was put in a shell line: %q", p.NodeSetup)
+	}
+}

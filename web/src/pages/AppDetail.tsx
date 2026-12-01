@@ -218,6 +218,15 @@ export default function AppDetail() {
       <RepoAccess appId={app.id} onChanged={refresh} />
 
       <h2>Publish on a domain</h2>
+      {app.adoption && (
+        <p className="callout">
+          This site was already on the server and is served by a site block you wrote in your Caddyfile
+          {app.adoption.buildDir && <> (from <code>{app.adoption.buildDir}</code>)</>}. Leave publishing off, or Caddy will see the same
+          domain twice and refuse the change. Deploys pull into <code>{app.workdir}</code>
+          {app.adoption.keepRemote ? ' and use the checkout’s own git remote' : ''}; files created by a deploy are handed back to the
+          folder’s owner, and nothing untracked is ever deleted.
+        </p>
+      )}
       <SitePanel app={app} isRoot={isRoot} onChanged={() => { refresh(); setHealthKey((k) => k + 1) }} />
 
       <h2>Health</h2>

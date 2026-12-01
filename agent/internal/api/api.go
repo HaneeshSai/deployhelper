@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -340,6 +341,11 @@ type createAppReq struct {
 	AccessMethod string            `json:"accessMethod"`
 	AccessToken  string            `json:"accessToken"`
 	AccessUser   string            `json:"accessUser"`
+
+	// Adopt turns a site that is already on the server (a git checkout at Workdir,
+	// served from BuildDir) into an app deployhelper deploys.
+	Adopt    bool   `json:"adopt"`
+	BuildDir string `json:"buildDir"`
 }
 
 func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
@@ -393,6 +399,19 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 	if req.Env == nil {
 		req.Env = map[string]string{}
 	}
+	var adoption *db.Adoption
+	if req.Adopt {
+		var aerr error
+		if adoption, aerr = s.adoptionFor(workdir, req.Workdir, req.BuildDir, method); aerr != nil {
+			var de domainError
+			if errors.As(aerr, &de) {
+				writeErr(w, de.code, aerr)
+			} else {
+				writeErr(w, http.StatusBadRequest, aerr)
+			}
+			return
+		}
+	}
 
 	a := &db.App{
 		ID:            uuid.NewString(),
@@ -409,6 +428,7 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		WebhookSecret: uuid.NewString(),
 		AccessMethod:  string(method),
 		AccessToken:   token,
+		Adoption:      adoption,
 	}
 	if method == gitauth.Token {
 		a.AccessUser = strings.TrimSpace(req.AccessUser)
@@ -652,13 +672,26 @@ func deployScript(a *db.App) string {
 		b.WriteString(`command -v ssh >/dev/null 2>&1 || { echo "the ssh client isn't installed; install git from the System page (it adds ssh) and deploy again" >&2; exit 1; }` + "\n")
 	}
 	git := "git " + gitauth.NoCredentialHelper
+	if a.Adoption != nil {
+		// The checkout belongs to another user and the agent runs as root, which git
+		// refuses ("dubious ownership") unless told this folder is expected.
+		git += " -c safe.directory=" + shellQuote(a.Workdir)
+	}
 	fmt.Fprintf(&b, "mkdir -p %s\n", shellQuote(a.Workdir))
 	fmt.Fprintf(&b, "cd %s\n", shellQuote(a.Workdir))
+	if ad := a.Adoption; ad != nil && ad.OwnerUID != 0 {
+		// Whatever this deploy creates as root (fetched git objects, node_modules, the
+		// build) goes back to the folder's owner, on success or failure, so their own
+		// git pull and builds keep working. Only root-owned files are touched.
+		fmt.Fprintf(&b, "trap 'chown -R --from=0:0 %d:%d %s 2>/dev/null || true' EXIT\n", ad.OwnerUID, ad.OwnerGID, shellQuote(a.Workdir))
+	}
 	// One command per line: under `set -e`, a failure in the middle of an
 	// `a && b && c` chain does not stop the script, which would let a failed
 	// fetch fall through to building and restarting stale code.
 	fmt.Fprintf(&b, "if [ -d .git ]; then\n")
-	fmt.Fprintf(&b, "  %s remote set-url origin -- %s\n", git, shellQuote(a.RepoURL))
+	if a.Adoption == nil || !a.Adoption.KeepRemote {
+		fmt.Fprintf(&b, "  %s remote set-url origin -- %s\n", git, shellQuote(a.RepoURL))
+	}
 	fmt.Fprintf(&b, "  %s fetch origin %s\n", git, shellQuote(a.Branch))
 	fmt.Fprintf(&b, "  %s reset --hard %s\n", git, shellQuote("origin/"+a.Branch))
 	fmt.Fprintf(&b, "else\n")
@@ -669,6 +702,11 @@ func deployScript(a *db.App) string {
 	}
 	if a.BuildCmd != "" {
 		fmt.Fprintf(&b, "%s\n", a.BuildCmd)
+	}
+	if ad := a.Adoption; ad != nil && ad.BuildDir != "" {
+		// A build that leaves no index.html would leave the live site broken: say so.
+		fmt.Fprintf(&b, "if [ -f %s ]; then echo \"==> %s is in place\"; else echo \"warning: %s is missing after the build, so the site may be showing an error\" >&2; fi\n",
+			shellQuote(filepath.Join(ad.BuildDir, "index.html")), shellEcho(filepath.Join(ad.BuildDir, "index.html")), shellEcho(filepath.Join(ad.BuildDir, "index.html")))
 	}
 	if a.StartCmd != "" && a.Runtime != "static" {
 		fmt.Fprintf(&b, "systemctl restart %s || true\n", sysunit.UnitName(a.Name))

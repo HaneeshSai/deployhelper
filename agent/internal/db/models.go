@@ -17,6 +17,18 @@ type SiteConfig struct {
 	APIPort   int      `json:"apiPort"`   // combined: the backend's port when APIApp is empty
 }
 
+// Adoption marks an app that was already running on the server (a site served from
+// a hand-made git checkout) and is now deployed by deployhelper. Its folder belongs
+// to someone else, so deploys behave differently: they leave the repository's own
+// remote alone, hand the files they create back to the folder's owner, and check
+// that the served build is in place.
+type Adoption struct {
+	BuildDir   string `json:"buildDir"`   // the folder Caddy serves, inside the project
+	KeepRemote bool   `json:"keepRemote"` // don't rewrite origin; the checkout's own remote already works
+	OwnerUID   int    `json:"ownerUid"`   // who owned the folder before; files made by a deploy go back to them
+	OwnerGID   int    `json:"ownerGid"`
+}
+
 type App struct {
 	ID            string            `json:"id"`
 	Name          string            `json:"name"`
@@ -41,6 +53,9 @@ type App struct {
 	AccessUser   string `json:"accessUser"`
 	AccessToken  string `json:"-"`
 	HasToken     bool   `json:"hasToken"`
+
+	// Adoption is set for a site that was already on the server before deployhelper.
+	Adoption *Adoption `json:"adoption,omitempty"`
 }
 
 type DeployLog struct {
@@ -54,17 +69,23 @@ type DeployLog struct {
 	LogPath    string  `json:"logPath"`
 }
 
-const appColumns = `id, name, repo_url, branch, runtime, workdir, install_cmd, build_cmd, start_cmd, port, domain, env_json, webhook_secret, created_at, access_method, access_user, access_token, site_json`
+const appColumns = `id, name, repo_url, branch, runtime, workdir, install_cmd, build_cmd, start_cmd, port, domain, env_json, webhook_secret, created_at, access_method, access_user, access_token, site_json, adopt_json`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanApp(row rowScanner) (*App, error) {
 	var a App
-	var envJSON, siteJSON string
+	var envJSON, siteJSON, adoptJSON string
 	if err := row.Scan(&a.ID, &a.Name, &a.RepoURL, &a.Branch, &a.Runtime, &a.Workdir, &a.InstallCmd, &a.BuildCmd,
 		&a.StartCmd, &a.Port, &a.Domain, &envJSON, &a.WebhookSecret, &a.CreatedAt,
-		&a.AccessMethod, &a.AccessUser, &a.AccessToken, &siteJSON); err != nil {
+		&a.AccessMethod, &a.AccessUser, &a.AccessToken, &siteJSON, &adoptJSON); err != nil {
 		return nil, err
+	}
+	if adoptJSON != "" {
+		var ad Adoption
+		if json.Unmarshal([]byte(adoptJSON), &ad) == nil {
+			a.Adoption = &ad
+		}
 	}
 	_ = json.Unmarshal([]byte(envJSON), &a.Env)
 	if a.Env == nil {
@@ -88,10 +109,18 @@ func (d *DB) CreateApp(a *App) error {
 	if a.AccessMethod == "" {
 		a.AccessMethod = "none"
 	}
-	_, err = d.Exec(`INSERT INTO apps (id, name, repo_url, branch, runtime, workdir, install_cmd, build_cmd, start_cmd, port, domain, env_json, webhook_secret, access_method, access_user, access_token)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	adoptJSON := ""
+	if a.Adoption != nil {
+		b, err := json.Marshal(a.Adoption)
+		if err != nil {
+			return err
+		}
+		adoptJSON = string(b)
+	}
+	_, err = d.Exec(`INSERT INTO apps (id, name, repo_url, branch, runtime, workdir, install_cmd, build_cmd, start_cmd, port, domain, env_json, webhook_secret, access_method, access_user, access_token, adopt_json)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		a.ID, a.Name, a.RepoURL, a.Branch, a.Runtime, a.Workdir, a.InstallCmd, a.BuildCmd, a.StartCmd, a.Port, a.Domain,
-		string(envJSON), a.WebhookSecret, a.AccessMethod, a.AccessUser, a.AccessToken)
+		string(envJSON), a.WebhookSecret, a.AccessMethod, a.AccessUser, a.AccessToken, adoptJSON)
 	a.HasToken = a.AccessToken != ""
 	return err
 }

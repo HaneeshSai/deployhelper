@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import type { AccessMethod } from '../types'
 import AccessMethodPicker from '../components/AccessMethodPicker'
@@ -8,19 +8,26 @@ import FolderPicker from '../components/FolderPicker'
 
 export default function NewApp() {
   const navigate = useNavigate()
-  const [name, setName] = useState('')
-  const [repoUrl, setRepoUrl] = useState('')
-  const [branch, setBranch] = useState('main')
-  const [runtime, setRuntime] = useState('node')
-  const [workdir, setWorkdir] = useState('')
+  // "Deploy from deployhelper" on the Sites page opens this form filled in from what
+  // was found on the server (adopt=1), so an existing site becomes an app in one step.
+  const [q] = useSearchParams()
+  const adopting = q.get('adopt') === '1'
+  const buildDir = q.get('buildDir') ?? ''
+  const found = q.get('repo') ?? ''
+  const [name, setName] = useState(q.get('name') ?? '')
+  const [repoUrl, setRepoUrl] = useState(found)
+  const [branch, setBranch] = useState(q.get('branch') || 'main')
+  const [runtime, setRuntime] = useState(adopting ? 'static' : 'node')
+  const [workdir, setWorkdir] = useState(q.get('workdir') ?? '')
   const [appsDir, setAppsDir] = useState('')
   const [picking, setPicking] = useState(false)
-  const [accessMethod, setAccessMethod] = useState<AccessMethod>('none')
+  // An ssh remote only works with a key, and deployhelper uses its own, so suggest that.
+  const [accessMethod, setAccessMethod] = useState<AccessMethod>(adopting && /^(git@|ssh:\/\/)/.test(found) ? 'ssh' : 'none')
   const [accessToken, setAccessToken] = useState('')
   const [accessUser, setAccessUser] = useState('')
-  const [installCmd, setInstallCmd] = useState(RUNTIME_PRESETS.node.installCmd)
-  const [buildCmd, setBuildCmd] = useState(RUNTIME_PRESETS.node.buildCmd)
-  const [startCmd, setStartCmd] = useState(RUNTIME_PRESETS.node.startCmd)
+  const [installCmd, setInstallCmd] = useState(adopting ? q.get('install') ?? '' : RUNTIME_PRESETS.node.installCmd)
+  const [buildCmd, setBuildCmd] = useState(adopting ? q.get('build') ?? '' : RUNTIME_PRESETS.node.buildCmd)
+  const [startCmd, setStartCmd] = useState(adopting ? '' : RUNTIME_PRESETS.node.startCmd)
   const [port, setPort] = useState(3000)
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -57,6 +64,8 @@ export default function NewApp() {
         accessMethod,
         accessToken: accessMethod === 'token' ? accessToken : undefined,
         accessUser: accessMethod === 'token' ? accessUser : undefined,
+        adopt: adopting || undefined,
+        buildDir: adopting && buildDir ? buildDir : undefined,
       })
       navigate(`/apps/${app.id}`)
     } catch (err) {
@@ -68,7 +77,17 @@ export default function NewApp() {
 
   return (
     <div>
-      <h1>New app</h1>
+      <h1>{adopting ? 'Deploy an existing site' : 'New app'}</h1>
+      {adopting && (
+        <div className="callout">
+          <strong>This site is already running on the server.</strong> It stays exactly where it is and keeps being served by
+          your Caddyfile; deployhelper will only pull the latest code from GitHub into <code>{workdir}</code>, run the
+          commands below, and make sure <code>{buildDir || 'the build folder'}</code> has an <code>index.html</code>.
+          Each deploy replaces files git tracks with GitHub's version, so edits made by hand on the server are overwritten;
+          untracked files such as <code>.env</code> and <code>node_modules</code> are left alone. Don't use{' '}
+          <em>Publish</em> on the next page: your Caddyfile already serves this site.
+        </div>
+      )}
       <form className="form" onSubmit={onSubmit}>
         <label>
           Name
@@ -167,11 +186,12 @@ export default function NewApp() {
         </label>
         <label>
           Install command
-          <input value={installCmd} onChange={(e) => setInstallCmd(e.target.value)} />
+          <textarea className="code-edit" rows={2} spellCheck={false} value={installCmd} onChange={(e) => setInstallCmd(e.target.value)} />
+          <span className="hint">One command per line; a line that fails stops the deploy.</span>
         </label>
         <label>
           Build command
-          <input value={buildCmd} onChange={(e) => setBuildCmd(e.target.value)} />
+          <textarea className="code-edit" rows={2} spellCheck={false} value={buildCmd} onChange={(e) => setBuildCmd(e.target.value)} />
         </label>
         {runtime === 'static' ? (
           <p className="hint" style={{ margin: 0 }}>

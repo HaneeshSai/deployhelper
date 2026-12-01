@@ -19,6 +19,24 @@ function siteUrl(addr: string): string | null {
   return /^https?:\/\//.test(addr) ? addr : `https://${addr}`
 }
 
+// adoptLink opens the New app form filled in from what was found, so an existing
+// site becomes an app deployhelper deploys in one step.
+function adoptLink(site: DiscoveredSite, p: SiteProject): string {
+  const first = (site.addresses[0] ?? 'site').toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '')
+  const name = first.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'site'
+  const q = new URLSearchParams({
+    adopt: '1',
+    name,
+    repo: p.repoUrl,
+    branch: p.branch || 'main',
+    workdir: p.projectDir,
+    buildDir: p.buildDir,
+    install: [p.nodeSetup, p.installCmd].filter(Boolean).join('\n'),
+    build: p.buildCmd,
+  })
+  return `/apps/new?${q}`
+}
+
 function Address({ site }: { site: DiscoveredSite }) {
   return (
     <>
@@ -186,7 +204,7 @@ export default function Apps() {
                     <div className="site-title"><Address site={s} /></div>
                     <div>
                       {s.projects[0] && <span className="tag">{s.projects[0].framework}</span>}
-                      {s.managed && <span className="tag">deployed here</span>}
+                      {(s.managed || s.app) && <span className="tag">deployed here</span>}
                     </div>
                   </div>
                   {s.app && s.appId && (
@@ -200,6 +218,15 @@ export default function Apps() {
                       {p.notes.map((n) => (
                         <p className="muted" key={n}>⚠ {n}</p>
                       ))}
+                      {!s.managed && !s.app && p.isGit && p.repoUrl && p.projectDir && (
+                        <div className="button-row" style={{ margin: '4px 0 0' }}>
+                          <Link to={adoptLink(s, p)}>
+                            <button title="Let deployhelper pull the latest code from GitHub and rebuild this site. It stays served by your Caddyfile.">
+                              Deploy from deployhelper
+                            </button>
+                          </Link>
+                        </div>
+                      )}
                     </div>
                   ))}
                   {s.upstreams.length > 0 && (
@@ -260,7 +287,7 @@ export default function Apps() {
         <div className="app-grid">
           {apps.map((a) => (
             <Link to={`/apps/${a.id}`} key={a.id} className="app-card">
-              <h3>{a.name}</h3>
+              <h3>{a.name}{a.adoption && <span className="tag">existing site</span>}</h3>
               <p className="muted">{a.repoUrl}</p>
               <p className="muted">
                 {a.runtime || 'unspecified'} · port {a.port || '—'} {a.domain && `· ${a.domain}`}

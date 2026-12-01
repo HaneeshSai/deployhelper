@@ -71,6 +71,8 @@ export type App = {
   accessUser: string
   hasToken: boolean
   site: SiteConfig
+  // Set for a site that was already on the server and is now deployed from here.
+  adoption?: { buildDir: string; keepRemote: boolean; ownerUid: number; ownerGid: number }
 }
 
 export type AccessMethod = 'none' | 'ssh' | 'token'
@@ -85,8 +87,10 @@ export type AppAccess = {
   key: DeployKey | null
 }
 
-export type CreateAppBody = Partial<Omit<App, 'id' | 'createdAt' | 'hasToken'>> & {
+export type CreateAppBody = Partial<Omit<App, 'id' | 'createdAt' | 'hasToken' | 'adoption'>> & {
   accessToken?: string
+  adopt?: boolean
+  buildDir?: string
 }
 
 export type UpdateAppBody = {
@@ -362,6 +366,8 @@ export type SiteProject = {
   outputDir: string
   framework: string
   buildCmd: string
+  installCmd: string
+  nodeSetup: string
   packageName: string
   isGit: boolean
   repoUrl: string

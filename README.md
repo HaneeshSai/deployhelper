@@ -324,7 +324,20 @@ it is:
   (`.git/config`, `HEAD`, `package.json`); git itself is never run, because running
   git as root inside a folder somebody else owns can let that folder's own config run
   commands. A token pasted into a remote URL is removed before anything is shown.
-  Below the found sites are the apps deployhelper itself deploys.
+  Each frontend that is a git checkout has a **Deploy from deployhelper** button.
+  It opens the New app form filled in from what was found (name, GitHub repo,
+  branch, the project folder, the build folder, and install/build commands taken from
+  the project's lockfile, with an nvm line when Node lives only in the owner's nvm).
+  The site stays where it is and keeps being served by your Caddyfile. A deploy then
+  pulls the latest code from GitHub into that folder and runs the commands, and
+  makes sure the served `index.html` exists afterwards. It replaces the files git
+  tracks with GitHub's version, so hand edits on the server are overwritten, but it
+  never deletes untracked files (`.env`, `node_modules`, uploads) and never runs
+  `git clean`. The checkout keeps its own git remote, so a private repo that works
+  today keeps working; files a deploy creates as root are handed back to the folder's
+  owner, so your own `git pull` and builds still work. Pushes can deploy it
+  automatically through the app's webhook. Below the found sites are the apps
+  deployhelper deploys.
 - **Databases** has a "Found on this server" panel: which of PostgreSQL,
   MySQL/MariaDB, Redis and MongoDB are installed or running, their port and
   whether they're open to the internet, and the SQLite files in your app folders
