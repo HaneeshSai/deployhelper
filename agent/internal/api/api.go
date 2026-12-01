@@ -32,6 +32,7 @@ import (
 	"deployhelper/agent/internal/metrics"
 	"deployhelper/agent/internal/privileged"
 	"deployhelper/agent/internal/runner"
+	"deployhelper/agent/internal/services"
 	"deployhelper/agent/internal/sysunit"
 	"deployhelper/agent/internal/wsstream"
 )
@@ -123,6 +124,7 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("POST /api/system/custom-tools/{id}/install", s.handleInstallCustomTool)
 	s.Mux.HandleFunc("GET /api/system/webhook-domain", s.handleGetWebhookDomain)
 	s.Mux.HandleFunc("PUT /api/system/webhook-domain", s.handleSetWebhookDomain)
+	s.Mux.HandleFunc("GET /api/system/webhook-base", s.handleWebhookBase)
 	s.Mux.HandleFunc("GET /api/system/console-domain", s.handleGetConsoleDomain)
 	s.Mux.HandleFunc("PUT /api/system/console-domain", s.handleSetConsoleDomain)
 
@@ -158,6 +160,7 @@ func (s *Server) routes() {
 
 	s.Mux.HandleFunc("GET /api/apps", s.handleListApps)
 	s.Mux.HandleFunc("POST /api/apps", s.handleCreateApp)
+	s.Mux.HandleFunc("POST /api/apps/adopt-many", s.handleAdoptMany)
 	s.Mux.HandleFunc("GET /api/apps/{id}", s.handleGetApp)
 	s.Mux.HandleFunc("PUT /api/apps/{id}", s.handleUpdateApp)
 	s.Mux.HandleFunc("DELETE /api/apps/{id}", s.handleDeleteApp)
@@ -177,6 +180,7 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("GET /api/apps/{id}/env", s.handleGetEnv)
 	s.Mux.HandleFunc("PUT /api/apps/{id}/env", s.handlePutEnv)
 	s.Mux.HandleFunc("GET /api/apps/{id}/logs", s.handleDeployLogs)
+	s.Mux.HandleFunc("GET /api/apps/{id}/webhook-log", s.handleWebhookLog)
 	s.Mux.HandleFunc("GET /api/apps/{id}/journal", s.handleJournal)
 
 	s.Mux.HandleFunc("POST /webhooks/{id}", s.handleWebhook)
@@ -347,6 +351,8 @@ type createAppReq struct {
 	// served from BuildDir) into an app deployhelper deploys.
 	Adopt    bool   `json:"adopt"`
 	BuildDir string `json:"buildDir"`
+	// ServiceUnit adopts a backend that already runs as this systemd service.
+	ServiceUnit string `json:"serviceUnit"`
 }
 
 func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
@@ -355,47 +361,81 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("invalid request body"))
 		return
 	}
+	a, code, err := s.createApp(r.Context(), req)
+	if err != nil {
+		writeErr(w, code, err)
+		return
+	}
+	s.audit(r, "created app "+a.Name)
+	writeJSON(w, http.StatusCreated, a)
+}
+
+// createApp validates a request and creates the app. When it fails, the int is the
+// HTTP status to answer with.
+func (s *Server) createApp(ctx context.Context, req createAppReq) (*db.App, int, error) {
 	req.Name = strings.TrimSpace(req.Name)
 	if !layout.AppNameRe.MatchString(req.Name) {
-		writeErr(w, http.StatusBadRequest, errors.New("app names use lowercase letters, digits and hyphens (up to 40), for example my-api"))
-		return
+		return nil, http.StatusBadRequest, errors.New("app names use lowercase letters, digits and hyphens (up to 40), for example my-api")
 	}
 	if req.Branch == "" {
 		req.Branch = "main"
 	}
+	// A backend that already runs as its own service: its start command is whatever the
+	// service runs. It is shown for reference; deployhelper never rewrites the service.
+	if req.ServiceUnit != "" {
+		if !req.Adopt {
+			return nil, http.StatusBadRequest, errors.New("a service can only be added when adopting an existing project")
+		}
+		if !services.ValidUnit(req.ServiceUnit) {
+			return nil, http.StatusBadRequest, fmt.Errorf("%q isn't a service name", req.ServiceUnit)
+		}
+		if prot, why := services.Protected(req.ServiceUnit); prot || strings.HasPrefix(req.ServiceUnit, "deployhelper-") {
+			if why == "" {
+				why = "deployhelper manages those itself"
+			}
+			return nil, http.StatusBadRequest, fmt.Errorf("%s can't be adopted: %s", req.ServiceUnit, why)
+		}
+		d, err := services.Get(ctx, req.ServiceUnit)
+		if err != nil {
+			return nil, http.StatusBadRequest, fmt.Errorf("there is no service called %s on this server", req.ServiceUnit)
+		}
+		if strings.TrimSpace(req.StartCmd) == "" {
+			req.StartCmd = d.ExecStart
+		}
+		if strings.TrimSpace(req.StartCmd) == "" {
+			req.StartCmd = "(runs as " + req.ServiceUnit + ")"
+		}
+		if req.Runtime == "" || req.Runtime == "static" {
+			req.Runtime = "node"
+		}
+	}
 	if err := checkSettings(req.Runtime, req.StartCmd, req.Branch, req.Port); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
+		return nil, http.StatusBadRequest, err
 	}
 	if err := validateEnv(req.Env); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
+		return nil, http.StatusBadRequest, err
 	}
 	method := gitauth.Method(req.AccessMethod)
 	if method == "" {
 		method = gitauth.None
 	}
 	if !method.Valid() {
-		writeErr(w, http.StatusBadRequest, errors.New("choose public, SSH deploy key or access token"))
-		return
+		return nil, http.StatusBadRequest, errors.New("choose public, SSH deploy key or access token")
 	}
 	repo, err := gitauth.NormalizeRepoURL(method, req.RepoURL)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
+		return nil, http.StatusBadRequest, err
 	}
 	token := strings.TrimSpace(req.AccessToken)
 	if method == gitauth.Token && token == "" {
-		writeErr(w, http.StatusBadRequest, errors.New("enter an access token"))
-		return
+		return nil, http.StatusBadRequest, errors.New("enter an access token")
 	}
 	if method != gitauth.Token {
 		token = ""
 	}
 	workdir, err := s.resolveWorkdir(req.Name, req.Workdir)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
+		return nil, http.StatusBadRequest, err
 	}
 	if req.Env == nil {
 		req.Env = map[string]string{}
@@ -403,14 +443,12 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 	var adoption *db.Adoption
 	if req.Adopt {
 		var aerr error
-		if adoption, aerr = s.adoptionFor(workdir, req.Workdir, req.BuildDir, method); aerr != nil {
+		if adoption, aerr = s.adoptionFor(ctx, workdir, req.Workdir, req.BuildDir, req.ServiceUnit, method); aerr != nil {
 			var de domainError
 			if errors.As(aerr, &de) {
-				writeErr(w, de.code, aerr)
-			} else {
-				writeErr(w, http.StatusBadRequest, aerr)
+				return nil, de.code, aerr
 			}
-			return
+			return nil, http.StatusBadRequest, aerr
 		}
 	}
 
@@ -437,27 +475,22 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 
 	if err := s.ensureAppFolders(a); err != nil {
 		log.Printf("create app folders: %v", err)
-		writeErr(w, http.StatusInternalServerError, errors.New("could not create the app's folder "+workdir))
-		return
+		return nil, http.StatusInternalServerError, errors.New("could not create the app's folder " + workdir)
 	}
 	if method == gitauth.SSH {
 		if _, err := gitauth.GenerateKey(s.Paths, a.ID, "deployhelper:"+a.Name); err != nil {
 			log.Printf("generate deploy key: %v", err)
-			writeErr(w, http.StatusInternalServerError, errors.New("could not create a deploy key"))
-			return
+			return nil, http.StatusInternalServerError, errors.New("could not create a deploy key")
 		}
 	}
 	if err := s.DB.CreateApp(a); err != nil {
 		_ = gitauth.RemoveKey(s.Paths, a.ID)
 		if strings.Contains(err.Error(), "UNIQUE") {
-			writeErr(w, http.StatusConflict, errors.New("an app with that name already exists"))
-			return
+			return nil, http.StatusConflict, errors.New("an app with that name already exists")
 		}
-		writeErr(w, http.StatusInternalServerError, err)
-		return
+		return nil, http.StatusInternalServerError, err
 	}
-	s.audit(r, "created app "+a.Name)
-	writeJSON(w, http.StatusCreated, a)
+	return a, http.StatusCreated, nil
 }
 
 // checkSettings validates the fields an app can be created or edited with.
@@ -555,7 +588,7 @@ func (s *Server) handleUpdateApp(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	installed := sysunit.Exists(updated.Name)
+	installed := updated.OwnsItsUnit() && sysunit.Exists(updated.Name)
 	if installed && next.Port != old.Port {
 		if err := s.writeEnvFile(updated); err != nil {
 			log.Printf("rewrite env file after port change: %v", err)
@@ -608,7 +641,7 @@ func (s *Server) handleDeleteApp(w http.ResponseWriter, r *http.Request) {
 
 	// Taking the app out of the Caddyfile and removing its service both need root.
 	published := a.Site.Mode != ""
-	hasUnit := sysunit.Exists(a.Name)
+	hasUnit := a.OwnsItsUnit() && sysunit.Exists(a.Name) // an adopted service is never removed
 	pw := ""
 	if published || hasUnit {
 		var ok bool
@@ -672,14 +705,18 @@ func deployScript(a *db.App) string {
 	if gitauth.Method(a.AccessMethod) == gitauth.SSH {
 		b.WriteString(`command -v ssh >/dev/null 2>&1 || { echo "the ssh client isn't installed; install git from the System page (it adds ssh) and deploy again" >&2; exit 1; }` + "\n")
 	}
-	git := "git " + gitauth.NoCredentialHelper
+	git := gitauth.GitPrefix(gitauth.Method(a.AccessMethod))
 	fmt.Fprintf(&b, "mkdir -p %s\n", shellQuote(a.Workdir))
 	fmt.Fprintf(&b, "cd %s\n", shellQuote(a.Workdir))
 	// One command per line: under `set -e`, a failure in the middle of an
 	// `a && b && c` chain does not stop the script, which would let a failed
 	// fetch fall through to building and restarting stale code.
 	fmt.Fprintf(&b, "if [ -d .git ]; then\n")
-	if a.Adoption == nil || !a.Adoption.KeepRemote {
+	// An adopted checkout keeps its own remote while it uses access that needs none of
+	// deployhelper's (public, or the server's own). Choosing a deploy key or token later
+	// means the remote must be the matching address, so it is set again.
+	m := gitauth.Method(a.AccessMethod)
+	if a.Adoption == nil || !a.Adoption.KeepRemote || (m != gitauth.None && m != gitauth.System) {
 		fmt.Fprintf(&b, "  %s remote set-url origin -- %s\n", git, shellQuote(a.RepoURL))
 	}
 	fmt.Fprintf(&b, "  %s fetch origin %s\n", git, shellQuote(a.Branch))
@@ -699,7 +736,7 @@ func deployScript(a *db.App) string {
 			shellQuote(filepath.Join(ad.BuildDir, "index.html")), shellEcho(filepath.Join(ad.BuildDir, "index.html")), shellEcho(filepath.Join(ad.BuildDir, "index.html")))
 	}
 	// An adopted app deploys as the folder's owner, who may not restart services;
-	// runDeployScript does that afterwards.
+	// runDeployScript restarts its service afterwards (as root) and checks it came back.
 	if a.StartCmd != "" && a.Runtime != "static" && a.Adoption == nil {
 		fmt.Fprintf(&b, "systemctl restart %s || true\n", sysunit.UnitName(a.Name))
 	}
@@ -777,6 +814,10 @@ func (s *Server) handleWriteSystemd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
+	if !a.OwnsItsUnit() {
+		writeErr(w, http.StatusConflict, fmt.Errorf("this app runs as your own service %s; deployhelper restarts it on deploy but never rewrites it", a.ServiceUnit()))
+		return
+	}
 	if err := s.writeEnvFile(a); err != nil {
 		writeErr(w, http.StatusInternalServerError, errors.New("could not write the app's environment file"))
 		return
@@ -800,12 +841,12 @@ func (s *Server) handleAppStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
-	status, err := sysunit.Status(r.Context(), a.Name)
+	status, err := sysunit.StatusUnit(r.Context(), a.ServiceUnit())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": status, "installed": sysunit.Exists(a.Name)})
+	writeJSON(w, http.StatusOK, map[string]any{"status": status, "installed": s.unitExists(r.Context(), a)})
 }
 
 // handleServiceAction starts, stops or restarts an app's service.
@@ -820,7 +861,7 @@ func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("the action must be start, stop or restart"))
 		return
 	}
-	if !sysunit.Exists(a.Name) {
+	if !s.unitExists(r.Context(), a) {
 		writeErr(w, http.StatusConflict, sysunit.ErrNoService)
 		return
 	}
@@ -830,7 +871,7 @@ func (s *Server) handleServiceAction(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	if err := sysunit.Control(ctx, action, a.Name, privileged.Options{Password: pw}); err != nil {
+	if err := sysunit.ControlUnit(ctx, action, a.ServiceUnit(), privileged.Options{Password: pw}); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
@@ -853,7 +894,7 @@ func (s *Server) handleJournal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
-	out, err := sysunit.RecentLogs(r.Context(), a.Name, 200)
+	out, err := sysunit.RecentLogsUnit(r.Context(), a.ServiceUnit(), 200)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -883,6 +924,36 @@ func outsiderEvent(event string) bool {
 	return strings.HasPrefix(event, "pull_request")
 }
 
+// pushPayload is the part of a push event that matters here.
+type pushPayload struct {
+	Ref     string `json:"ref"`
+	Deleted bool   `json:"deleted"`
+	After   string `json:"after"`
+	Repo    struct {
+		FullName string `json:"full_name"`
+	} `json:"repository"`
+	HeadCommit struct {
+		Message string `json:"message"`
+	} `json:"head_commit"`
+}
+
+// webhookBody returns the event JSON. GitHub can send it raw (content type
+// application/json) or form-encoded as payload=...; the signature always covers the
+// raw body, which is checked before this is called.
+func webhookBody(contentType string, body []byte) []byte {
+	if strings.HasPrefix(contentType, "application/x-www-form-urlencoded") {
+		if vals, err := url.ParseQuery(string(body)); err == nil {
+			return []byte(vals.Get("payload"))
+		}
+	}
+	return body
+}
+
+// handleWebhook is what GitHub calls on a push. It checks the signature (so only
+// someone who knows the secret can start a deploy), then deploys only for a real
+// push to the branch the app tracks. Every other event (issues, stars, a push to
+// another branch, a deleted branch) is acknowledged and ignored, and each delivery
+// is written to the app's delivery log so a missing deploy can be explained.
 func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	// Anyone can reach this endpoint, so a source that keeps sending bad calls is
 	// cut off for a minute instead of making the agent hash 5 MB bodies forever.
@@ -899,6 +970,15 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	done := limitBodyTime(w, 30*time.Second)
+	event := r.Header.Get("X-GitHub-Event")
+	note := func(result, detail string) {
+		if err := s.DB.AddWebhookDelivery(db.WebhookDelivery{
+			AppID: a.ID, Event: event, Result: result, Detail: detail,
+			Delivery: r.Header.Get("X-GitHub-Delivery"), Remote: clientIP(r),
+		}); err != nil {
+			log.Printf("webhook: could not record the delivery: %v", err)
+		}
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 5<<20))
 	done()
 	if err != nil {
@@ -907,38 +987,33 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	if a.WebhookSecret == "" || !verifyGithubSignature(a.WebhookSecret, body, r.Header.Get("X-Hub-Signature-256")) {
 		s.hookFail.allow(rateKey(r))
+		note("rejected", "the signature didn't match: the secret on GitHub differs from this app's, or the content type isn't application/json")
 		log.Printf("webhook: rejected for app %s from %s: bad or missing signature (check the secret configured on the git host)", a.Name, clientIP(r))
 		writeErr(w, http.StatusUnauthorized, fmt.Errorf("invalid signature"))
 		return
 	}
 
-	event := r.Header.Get("X-GitHub-Event")
 	if event == "ping" {
+		note("ignored", "ping from GitHub: the URL and secret work")
 		log.Printf("webhook: ping for app %s from %s", a.Name, clientIP(r))
 		writeJSON(w, http.StatusOK, map[string]string{"status": "pong"})
 		return
 	}
-
-	// Anyone on GitHub can cause these, and they carry no branch, so a stranger could
-	// set off deploys with them. Everything else (push, release, ...) still deploys.
-	if outsiderEvent(event) {
-		log.Printf("webhook: ignored for app %s: event %q doesn't deploy", a.Name, event)
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored, this event doesn't deploy"})
+	if event != "push" {
+		note("ignored", "not a push event ("+event+"); the webhook can be set to send only push events")
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored, not a push event"})
 		return
 	}
 
-	// GitHub can send the same JSON as a form field; read the branch from there too.
-	payloadJSON := body
-	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
-		if form, err := url.ParseQuery(string(body)); err == nil && form.Get("payload") != "" {
-			payloadJSON = []byte(form.Get("payload"))
-		}
-	}
-	var payload struct {
-		Ref string `json:"ref"`
-	}
-	_ = json.Unmarshal(payloadJSON, &payload)
-	if payload.Ref != "" && payload.Ref != "refs/heads/"+a.Branch {
+	var payload pushPayload
+	_ = json.Unmarshal(webhookBody(r.Header.Get("Content-Type"), body), &payload)
+	switch {
+	case payload.Deleted:
+		note("ignored", "branch "+payload.Ref+" was deleted")
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored, branch deleted"})
+		return
+	case payload.Ref != "refs/heads/"+a.Branch:
+		note("ignored", "push to "+payload.Ref+", but this app tracks "+a.Branch)
 		log.Printf("webhook: ignored for app %s: ref %s isn't the tracked branch %s", a.Name, payload.Ref, a.Branch)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored, ref not tracked branch"})
 		return
@@ -946,12 +1021,30 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 
 	jobID, started := s.runDeploy(a, "webhook")
 	if !started {
+		note("queued", "a deploy was already running; one more will follow it")
 		log.Printf("webhook: a deploy of app %s is already running (%s); one more is queued behind it", a.Name, jobID)
 		writeJSON(w, http.StatusAccepted, map[string]string{"status": "a deploy is already running; another will follow it", "jobId": jobID})
 		return
 	}
+	detail := "deploy started"
+	if m := strings.TrimSpace(payload.HeadCommit.Message); m != "" {
+		if i := strings.IndexByte(m, '\n'); i >= 0 {
+			m = m[:i]
+		}
+		detail += " for “" + m + "”"
+	}
+	note("deployed", detail)
 	log.Printf("webhook: deploy %s started for app %s from %s", jobID, a.Name, clientIP(r))
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "deploy started", "jobId": jobID})
+}
+
+func (s *Server) handleWebhookLog(w http.ResponseWriter, r *http.Request) {
+	list, err := s.DB.ListWebhookDeliveries(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, list)
 }
 
 // ---- websocket ----
@@ -1008,4 +1101,13 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// unitExists says whether the app's systemd service is there to control. An adopted
+// service is looked up through systemd; one deployhelper writes is a file it owns.
+func (s *Server) unitExists(ctx context.Context, a *db.App) bool {
+	if !a.OwnsItsUnit() {
+		return sysunit.ExistsUnit(ctx, a.ServiceUnit())
+	}
+	return sysunit.Exists(a.Name)
 }

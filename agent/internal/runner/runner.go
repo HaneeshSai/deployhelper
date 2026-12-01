@@ -76,17 +76,28 @@ func (r *Runner) RunScript(ctx context.Context, jobID, script, workdir string, e
 // root the script runs as root through sudo. The password is only ever written
 // to sudo's stdin.
 func (r *Runner) RunScriptSudo(ctx context.Context, jobID, script, workdir string, extraEnv []string, sudoPassword string) Result {
-	return r.run(ctx, jobID, script, workdir, append(BaseEnv(), extraEnv...), sudoPassword, nil)
+	return r.run(ctx, jobID, script, workdir, append(BaseEnv(), extraEnv...), sudoPassword, nil, nil)
 }
 
 // RunScriptAs runs the script as another OS user, with exactly the environment
 // given: nothing is inherited from the agent, whose own environment can hold
 // secrets. Only a root agent can do this.
 func (r *Runner) RunScriptAs(ctx context.Context, jobID, script, workdir string, env []string, cred *syscall.Credential) Result {
-	return r.run(ctx, jobID, script, workdir, env, "", cred)
+	return r.run(ctx, jobID, script, workdir, env, "", cred, nil)
 }
 
-func (r *Runner) run(ctx context.Context, jobID, script, workdir string, env []string, sudoPassword string, cred *syscall.Credential) Result {
+// After runs once the script has exited successfully, inside the same job: what it emits goes to
+// the same live log and log file, and an error from it fails the job. It is how a deploy that ran as
+// the folder's owner (who can't restart services) restarts the service afterwards as the agent.
+type After func(emit func(stream, text string)) error
+
+// RunScriptThen is RunScriptAs with an optional cred (nil runs as the agent) and an After step.
+// env is the complete environment of the script.
+func (r *Runner) RunScriptThen(ctx context.Context, jobID, script, workdir string, env []string, cred *syscall.Credential, after After) Result {
+	return r.run(ctx, jobID, script, workdir, env, "", cred, after)
+}
+
+func (r *Runner) run(ctx context.Context, jobID, script, workdir string, env []string, sudoPassword string, cred *syscall.Credential, after After) Result {
 	logPath := filepath.Join(r.LogDir, fmt.Sprintf("%s.log", jobID))
 
 	logFile, err := os.Create(logPath)
@@ -137,6 +148,12 @@ func (r *Runner) run(ctx context.Context, jobID, script, workdir string, env []s
 			code = exitErr.ExitCode()
 		} else {
 			code = -1
+		}
+	}
+
+	if after != nil && code == 0 {
+		if aerr := after(func(stream, text string) { r.emit(jobID, stream, text, logFile) }); aerr != nil {
+			code, err = 1, aerr
 		}
 	}
 

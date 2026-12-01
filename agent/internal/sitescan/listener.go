@@ -20,8 +20,8 @@ type Listener struct {
 	Public   bool   `json:"public"`   // reachable from outside, not just from this machine
 }
 
-// readCgroup returns /proc/<pid>/cgroup. A variable so tests can stand in for it.
-var readCgroup = func(pid int) string {
+// ReadCgroup returns /proc/<pid>/cgroup. A variable so tests (here and in the API) can stand in for it.
+var ReadCgroup = func(pid int) string {
 	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cgroup")
 	if err != nil {
 		return ""
@@ -78,7 +78,7 @@ func ListenerFor(listening []firewall.ListeningPort, port int) (Listener, bool) 
 		}
 		l := Listener{Port: port, Process: lp.Process, PID: lp.PID, Public: lp.Exposure == "public"}
 		if lp.PID > 0 {
-			l.Unit, l.UserUnit, l.Docker = ParseCgroup(readCgroup(lp.PID))
+			l.Unit, l.UserUnit, l.Docker = ParseCgroup(ReadCgroup(lp.PID))
 		}
 		// docker-proxy publishes a container's port on the host.
 		if lp.Process == "docker-proxy" {

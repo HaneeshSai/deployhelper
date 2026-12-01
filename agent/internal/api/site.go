@@ -19,7 +19,6 @@ import (
 	"deployhelper/agent/internal/db"
 	"deployhelper/agent/internal/metrics"
 	"deployhelper/agent/internal/privileged"
-	"deployhelper/agent/internal/sysunit"
 )
 
 var staticDirRe = regexp.MustCompile(`^[A-Za-z0-9._@+/-]+$`)
@@ -549,7 +548,7 @@ func (s *Server) handleChecks(w http.ResponseWriter, r *http.Request) {
 
 	hasService := a.StartCmd != "" && a.Runtime != "static"
 	if hasService {
-		st := s.Units.Read(ctx, sysunit.UnitName(a.Name))
+		st := s.Units.Read(ctx, a.ServiceUnit())
 		add(checks.Service(st.State, st.SubState), true)
 		if a.Port > 0 {
 			add(s.Checker.Port(ctx, a.Port, fmt.Sprintf("App on port %d", a.Port)), true)
@@ -757,4 +756,25 @@ func writeFile0600(path string, data []byte) error {
 	}
 	_, err = f.Write(data)
 	return err
+}
+
+// handleWebhookBase says which public address GitHub should call. The webhook-only domain is
+// preferred (it forwards nothing but /webhooks/*); the console's own domain works too, because
+// webhooks authenticate with their signature and need no sign-in. With neither set there is no
+// address GitHub can reach.
+func (s *Server) handleWebhookBase(w http.ResponseWriter, r *http.Request) {
+	hook, err := s.DB.GetSetting(webhookDomainKey)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	console, _ := s.DB.GetSetting(consoleDomainKey)
+	out := map[string]string{"url": "", "source": "", "webhookDomain": hook, "consoleDomain": console}
+	switch {
+	case hook != "":
+		out["url"], out["source"] = "https://"+hook, "webhook-domain"
+	case console != "":
+		out["url"], out["source"] = "https://"+console, "console-domain"
+	}
+	writeJSON(w, http.StatusOK, out)
 }

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"deployhelper/agent/internal/metrics"
-	"deployhelper/agent/internal/sysunit"
 )
 
 type appMetrics struct {
@@ -40,7 +39,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	for _, a := range apps {
 		out = append(out, appMetrics{
 			ID: a.ID, Name: a.Name, Port: a.Port, Domain: a.Domain,
-			UnitStats: s.Units.Read(r.Context(), sysunit.UnitName(a.Name)),
+			UnitStats: s.Units.Read(r.Context(), a.ServiceUnit()),
 		})
 	}
 

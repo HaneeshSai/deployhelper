@@ -69,6 +69,9 @@ func (d *DB) migrate() error {
 	if _, err := d.Exec(schema); err != nil {
 		return err
 	}
+	if err := d.migrateWebhooks(); err != nil {
+		return err
+	}
 	for _, c := range []struct{ table, column, decl string }{
 		{"apps", "access_method", "TEXT NOT NULL DEFAULT 'none'"},
 		{"apps", "access_user", "TEXT NOT NULL DEFAULT ''"},

@@ -8,6 +8,7 @@ import (
 
 	"deployhelper/agent/internal/caddycfg"
 	"deployhelper/agent/internal/firewall"
+	"deployhelper/agent/internal/services"
 	"deployhelper/agent/internal/sitescan"
 )
 
@@ -27,6 +28,23 @@ type siteUpstream struct {
 	UserUnit string `json:"userUnit"`
 	Docker   bool   `json:"docker"`
 	Public   bool   `json:"public"`
+
+	// For a backend that runs as a system service: how the service is set up and the
+	// project in its working folder, which is what auto-deploy needs.
+	Service *siteService      `json:"service,omitempty"`
+	Project *sitescan.Project `json:"project,omitempty"`
+	// Adopted is the app that already deploys this service, if any.
+	App   string `json:"app,omitempty"`
+	AppID string `json:"appId,omitempty"`
+}
+
+type siteService struct {
+	Unit             string `json:"unit"`
+	Description      string `json:"description"`
+	WorkingDirectory string `json:"workingDirectory"`
+	ExecStart        string `json:"execStart"`
+	User             string `json:"user"`
+	Active           string `json:"active"`
 }
 
 type discoveredSite struct {
@@ -94,6 +112,7 @@ func (s *Server) handleSitesScan(w http.ResponseWriter, r *http.Request) {
 		s.caddyErr(w, err)
 		return
 	}
+	apps, _ := s.DB.ListApps()
 	listening, _ := firewall.Listening(ctx)
 
 	out := sitesScan{Installed: scan.Installed, Running: scan.Running, Path: scan.Path, Exists: scan.Exists, Problem: scan.Problem, Sites: []discoveredSite{}}
@@ -113,6 +132,20 @@ func (s *Server) handleSitesScan(w http.ResponseWriter, r *http.Request) {
 			if up.Local && up.Port > 0 {
 				if l, found := sitescan.ListenerFor(listening, up.Port); found {
 					up.Found, up.Process, up.Unit, up.UserUnit, up.Docker, up.Public = true, l.Process, l.Unit, l.UserUnit, l.Docker, l.Public
+				}
+				if up.Unit != "" {
+					if d, err := services.Get(ctx, up.Unit); err == nil {
+						up.Service = &siteService{Unit: d.Unit, Description: d.Description, WorkingDirectory: d.WorkingDirectory, ExecStart: d.ExecStart, User: d.User, Active: d.Active}
+						if d.WorkingDirectory != "" {
+							p := sitescan.Inspect(d.WorkingDirectory)
+							up.Project = &p
+						}
+						for _, a := range apps {
+							if a.ServiceUnit() == up.Unit && !a.OwnsItsUnit() {
+								up.App, up.AppID = a.Name, a.ID
+							}
+						}
+					}
 				}
 			}
 			site.Upstreams = append(site.Upstreams, up)

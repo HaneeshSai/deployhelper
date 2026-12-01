@@ -9,7 +9,6 @@ import (
 
 	"deployhelper/agent/internal/privileged"
 	"deployhelper/agent/internal/services"
-	"deployhelper/agent/internal/sysunit"
 )
 
 // The Services page lists every systemd service on the server, whoever made it,
@@ -37,7 +36,7 @@ func (s *Server) appUnits() map[string][2]string {
 	out := map[string][2]string{}
 	apps, _ := s.DB.ListApps()
 	for _, a := range apps {
-		out[sysunit.UnitName(a.Name)] = [2]string{a.Name, a.ID}
+		out[a.ServiceUnit()] = [2]string{a.Name, a.ID}
 	}
 	return out
 }

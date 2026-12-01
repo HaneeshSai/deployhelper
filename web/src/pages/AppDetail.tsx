@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
 import { api, ApiError } from '../api'
 import type { App, DeployLog, ServiceAction, UpdateAppBody } from '../types'
 import LogStream from '../components/LogStream'
@@ -7,8 +7,8 @@ import RepoAccess from '../components/RepoAccess'
 import LiveLog from '../components/LiveLog'
 import SitePanel from '../components/SitePanel'
 import HealthPanel from '../components/HealthPanel'
+import AutoDeployPanel from '../components/AutoDeployPanel'
 import EnvEditor from '../components/EnvEditor'
-import CopyField from '../components/CopyField'
 import SudoPrompt from '../components/SudoPrompt'
 import AppSettings from '../components/AppSettings'
 import DeleteAppDialog from '../components/DeleteAppDialog'
@@ -32,7 +32,6 @@ export default function AppDetail() {
   const [showLogs, setShowLogs] = useState(false)
   const [busy, setBusy] = useState('')
   const [notice, setNotice] = useState('')
-  const [webhookDomain, setWebhookDomain] = useState<string | null>(null)
 
   function refresh() {
     if (!id) return
@@ -44,19 +43,10 @@ export default function AppDetail() {
   useEffect(refresh, [id])
   useEffect(() => {
     api.systemInfo().then((i) => { setIsRoot(i.root); setAppsDir(i.appsDir) }).catch(() => {})
-    api.getWebhookDomain().then((d) => setWebhookDomain(d.domain)).catch(() => {})
   }, [])
 
   if (!app) return <p>loading…</p>
 
-  // A webhook domain goes through Caddy, which terminates TLS, so that's
-  // always https. Without one (e.g. --public with no domain), the URL has to
-  // match how this console itself was loaded: --public serves plain http on
-  // the raw IP:port, and using https there would make GitHub's connection
-  // fail a TLS handshake instead of reaching the agent at all.
-  const webhookUrl = webhookDomain
-    ? `https://${webhookDomain}/webhooks/${app.id}`
-    : `${window.location.protocol}//${window.location.host}/webhooks/${app.id}`
   const hasService = app.startCmd !== '' && app.runtime !== 'static'
 
   async function runDeploy() {
@@ -235,20 +225,8 @@ export default function AppDetail() {
       <h2>Environment variables</h2>
       <EnvEditor appId={app.id} isStatic={!hasService} onSaveAndDeploy={runDeploy} />
 
-      <h2>CI webhook</h2>
-      <p className="muted">
-        Add this as a GitHub webhook (content type <code>application/json</code>) to auto-deploy on
-        push to <code>{app.branch}</code>.
-      </p>
-      {webhookDomain === '' && (
-        <p className="callout">
-          No webhook domain is set, so this URL only works if the panel itself is reachable from
-          the internet. Set one on the <Link to="/">System page</Link> to expose just this endpoint
-          without opening the whole console.
-        </p>
-      )}
-      <CopyField label="Payload URL" value={webhookUrl} />
-      {app.webhookSecret && <CopyField label="Secret" value={app.webhookSecret} />}
+      <h2>Auto deploy</h2>
+      <AutoDeployPanel app={app} />
 
       <h2>Settings</h2>
       <AppSettings app={app} editing={editingSettings} onEditingChange={setEditingSettings} onSave={saveSettings} />

@@ -324,3 +324,7 @@ func pastTense(a string) string {
 	}
 	return "restarted"
 }
+
+// Protected reports whether a unit can't be stopped, restarted or taken over from the
+// console, and why.
+func Protected(unit string) (bool, string) { return protection(unit) }

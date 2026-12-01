@@ -307,6 +307,23 @@ port first can't claim it. On loopback no code is needed.
 deployhelper doesn't only manage what it created. Several pages read the server as
 it is:
 
+- **Auto-deploy** replaces a hand-made CI webhook server. It finds every frontend and backend
+  that is a git checkout (frontends from the Caddyfile; backends from the service behind each
+  proxied site, using the service's working folder), lets you pick which to set up, and
+  creates them all in one step. Each gets a webhook URL and a secret to paste into its GitHub
+  repository (Settings → Webhooks, content type `application/json`, *Just the push event*).
+  On a push to the tracked branch deployhelper checks the secret, pulls the latest code, runs
+  the install command (and the database schema step, for Prisma projects, if you keep it
+  ticked), then restarts the service (a backend) or runs the build and checks `index.html`
+  (a frontend). A backend keeps its own systemd unit: deployhelper restarts it by name, checks
+  it came back and fails the deploy with the journal if it didn't; it never writes, replaces or
+  deletes that unit. Anything else GitHub sends is ignored: other branches, deleted branches,
+  issues, stars. Every call is kept in a per-app delivery log (the app page, "Recent
+  deliveries") so "GitHub says delivered but nothing happened" can be explained. The address
+  GitHub calls is the webhook domain if you set one (best: it forwards only `/webhooks/*`),
+  otherwise the console domain. Git access for these projects defaults to **this server's own
+  git access** (root's SSH key and stored credentials), exactly like a hand-made script run
+  as root, so nothing new is needed on GitHub.
 - **Backends & services** lists every systemd service (your backend apps live here; yours, deployhelper's and the
   distro's) with its state and whether it starts at boot. Pick one to start,
   stop, restart, reload, enable or disable it, read its unit file and follow its

@@ -27,7 +27,24 @@ type Adoption struct {
 	KeepRemote bool   `json:"keepRemote"` // don't rewrite origin; the checkout's own remote already works
 	OwnerUID   int    `json:"ownerUid"`   // who owned the folder before; files made by a deploy go back to them
 	OwnerGID   int    `json:"ownerGid"`
+	// ServiceUnit is set when the app is a backend that already runs as a systemd
+	// service of its own (for example billingbackend.service). Deploys restart that
+	// unit; deployhelper never writes, replaces or deletes it.
+	ServiceUnit string `json:"serviceUnit,omitempty"`
 }
+
+// ServiceUnit is the systemd unit the app runs as: the service it was adopted from, or the
+// one deployhelper writes for it.
+func (a *App) ServiceUnit() string {
+	if a.Adoption != nil && a.Adoption.ServiceUnit != "" {
+		return a.Adoption.ServiceUnit
+	}
+	return "deployhelper-" + a.Name + ".service"
+}
+
+// OwnsItsUnit reports whether the app's systemd unit is one deployhelper wrote
+// (false for an adopted service, which belongs to the server's owner).
+func (a *App) OwnsItsUnit() bool { return a.Adoption == nil || a.Adoption.ServiceUnit == "" }
 
 type App struct {
 	ID            string            `json:"id"`

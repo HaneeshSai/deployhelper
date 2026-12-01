@@ -649,3 +649,9 @@ label.check input { width: auto; }
 .site-grid .panel { margin-bottom: 0; min-width: 0; }
 .site-grid .kv th { width: 120px; }
 .site-title { font-size: 15px; font-weight: 700; word-break: break-all; }
+
+/* auto-deploy */
+.steps { margin: 0; padding-left: 18px; font-size: 12px; }
+.steps li { margin: 2px 0; }
+.steps code { margin-right: 6px; }
+.tool-table td input:not([type='checkbox']) { width: 100%; min-width: 160px; }

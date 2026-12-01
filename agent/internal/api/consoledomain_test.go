@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -170,5 +171,27 @@ func TestOneVisitorsGuessesDoNotLockOutOthersBehindTheProxy(t *testing.T) {
 	}
 	if code := login("198.51.100.20", "correct horse battery"); code != 200 {
 		t.Errorf("another visitor behind the same proxy must still get in, got %d", code)
+	}
+}
+
+func TestWebhookBasePrefersTheWebhookOnlyDomain(t *testing.T) {
+	s, _ := siteServer(t)
+	s.Cfg.AgentPort = 8099
+	get := func() map[string]string {
+		_, raw := do(t, s.handleWebhookBase, "GET", "", nil)
+		var m map[string]string
+		json.Unmarshal([]byte(raw), &m)
+		return m
+	}
+	if m := get(); m["url"] != "" || m["source"] != "" {
+		t.Errorf("nothing set: %v", m)
+	}
+	putConsole(t, s, `{"domain":"devops.example.com","sudoPassword":"secret"}`)
+	if m := get(); m["url"] != "https://devops.example.com" || m["source"] != "console-domain" {
+		t.Errorf("console domain only: %v", m)
+	}
+	do(t, s.handleSetWebhookDomain, "PUT", `{"domain":"hooks.example.com","sudoPassword":"secret"}`, nil)
+	if m := get(); m["url"] != "https://hooks.example.com" || m["source"] != "webhook-domain" || m["consoleDomain"] != "devops.example.com" {
+		t.Errorf("both set: %v", m)
 	}
 }

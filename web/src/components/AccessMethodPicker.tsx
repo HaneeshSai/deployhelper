@@ -12,6 +12,11 @@ const OPTIONS: { value: AccessMethod; title: string; desc: string }[] = [
     title: 'Access token',
     desc: 'A personal access token over HTTPS. Easy to paste, but it expires and can reach more than one repository.',
   },
+  {
+    value: 'system',
+    title: 'This server’s own git access',
+    desc: 'Uses what root already has here (its SSH key and stored credentials), the way a hand-made deploy script does. Nothing new to set up on GitHub.',
+  },
 ]
 
 export default function AccessMethodPicker({

@@ -177,7 +177,10 @@ export default function Apps() {
     <div>
       <div className="row-between">
         <h1>Sites &amp; apps</h1>
-        <button className="ghost" onClick={load}>Rescan</button>
+        <div className="button-row" style={{ margin: 0 }}>
+          <Link to="/auto-deploy"><button>Set up auto-deploy</button></Link>
+          <button className="ghost" onClick={load}>Rescan</button>
+        </div>
       </div>
       <p className="muted">
         Everything Caddy serves on this server. <strong>Sites</strong> are found by reading the Caddyfile: for frontends, the

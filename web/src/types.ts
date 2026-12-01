@@ -72,10 +72,10 @@ export type App = {
   hasToken: boolean
   site: SiteConfig
   // Set for a site that was already on the server and is now deployed from here.
-  adoption?: { buildDir: string; keepRemote: boolean; ownerUid: number; ownerGid: number }
+  adoption?: { buildDir: string; keepRemote: boolean; ownerUid: number; ownerGid: number; serviceUnit?: string }
 }
 
-export type AccessMethod = 'none' | 'ssh' | 'token'
+export type AccessMethod = 'none' | 'ssh' | 'token' | 'system'
 
 export type DeployKey = { publicKey: string; fingerprint: string }
 
@@ -368,6 +368,7 @@ export type SiteProject = {
   buildCmd: string
   installCmd: string
   nodeSetup: string
+  prisma: boolean
   packageName: string
   isGit: boolean
   repoUrl: string
@@ -389,6 +390,10 @@ export type SiteUpstream = {
   userUnit: string
   docker: boolean
   public: boolean
+  service?: { unit: string; description: string; workingDirectory: string; execStart: string; user: string; active: string }
+  project?: SiteProject
+  app?: string
+  appId?: string
 }
 
 export type DiscoveredSite = {
@@ -411,3 +416,34 @@ export type SitesScan = {
   problem?: string
   sites: DiscoveredSite[]
 }
+
+
+export type WebhookDelivery = {
+  id: number
+  appId: string
+  at: string
+  event: string
+  result: 'deployed' | 'queued' | 'ignored' | 'rejected'
+  detail: string
+  delivery: string
+  remote: string
+}
+
+export type WebhookBase = { url: string; source: '' | 'webhook-domain' | 'console-domain'; webhookDomain: string; consoleDomain: string }
+
+export type AdoptItem = {
+  name: string
+  repoUrl: string
+  branch: string
+  runtime: string
+  workdir: string
+  installCmd: string
+  buildCmd: string
+  startCmd?: string
+  port?: number
+  accessMethod: AccessMethod
+  buildDir?: string
+  serviceUnit?: string
+}
+
+export type AdoptResult = { name: string; ok: boolean; error?: string; app?: App }

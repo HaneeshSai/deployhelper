@@ -33,30 +33,67 @@ func (s *Server) runDeployScript(jobID, script string, a *db.App) runner.Result 
 		return s.refuseDeploy(jobID, err)
 	}
 
-	var res runner.Result
+	// After the script, the app's service is restarted as the agent (the folder's owner
+	// can't do it) and, for a service that was already running, checked.
+	after := s.afterDeploy(a)
 	if !isRoot() || a.Adoption.OwnerUID == 0 {
 		// Nothing to switch to. Git's own ownership check stays on, so a checkout
 		// whose .git belongs to somebody else is refused.
-		res = s.Runner.RunScript(ctx, jobID, script, "/", append(deployEnv(a), s.gitEnv(a)...))
-	} else {
-		o := lookupOwner(a.Adoption.OwnerUID, a.Adoption.OwnerGID)
-		git, cleanup, err := s.ownerGitEnv(a, o)
-		if err != nil {
-			return s.refuseDeploy(jobID, fmt.Errorf("could not prepare git access for %s: %w", o.name, err))
-		}
-		defer cleanup()
-		env := append(o.env(), deployEnv(a)...)
-		res = s.Runner.RunScriptAs(ctx, jobID, script, "/", append(env, git...), o.cred)
+		return s.Runner.RunScriptThen(ctx, jobID, script, "/", append(runner.BaseEnv(), append(deployEnv(a), s.gitEnv(a)...)...), nil, after)
 	}
+	o := lookupOwner(a.Adoption.OwnerUID, a.Adoption.OwnerGID)
+	git, cleanup, err := s.ownerGitEnv(a, o)
+	if err != nil {
+		return s.refuseDeploy(jobID, fmt.Errorf("could not prepare git access for %s: %w", o.name, err))
+	}
+	defer cleanup()
+	env := append(o.env(), deployEnv(a)...)
+	return s.Runner.RunScriptThen(ctx, jobID, script, "/", append(env, git...), o.cred, after)
+}
 
-	if res.Err == nil && res.Code == 0 && a.StartCmd != "" && a.Runtime != "static" && sysunit.Exists(a.Name) {
-		rctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-		defer cancel()
-		if out, err := exec.CommandContext(rctx, "systemctl", "restart", sysunit.UnitName(a.Name)).CombinedOutput(); err != nil {
-			log.Printf("restart %s after deploy: %v: %s", a.Name, err, strings.TrimSpace(string(out)))
+// serviceSettle is how long a restarted service gets to start (or crash) before it is checked.
+var serviceSettle = 2 * time.Second
+
+// afterDeploy is the step that follows an adopted app's script. For a backend that runs as
+// the server owner's own service it restarts that unit by name and checks it came back, and a
+// service that did not start fails the deploy and shows why; deployhelper never writes or
+// replaces that unit. For an app deployhelper runs itself, it restarts that service as before.
+func (s *Server) afterDeploy(a *db.App) runner.After {
+	switch {
+	case !a.OwnsItsUnit():
+		unit := a.ServiceUnit()
+		return func(emit func(stream, text string)) error {
+			rctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel()
+			emit("system", "restarting "+unit)
+			if out, err := exec.CommandContext(rctx, "systemctl", "restart", unit).CombinedOutput(); err != nil {
+				emit("stderr", "systemctl restart "+unit+" failed: "+strings.TrimSpace(string(out)))
+				return err
+			}
+			time.Sleep(serviceSettle)
+			if exec.CommandContext(rctx, "systemctl", "is-active", "--quiet", unit).Run() == nil {
+				emit("stdout", "==> "+unit+" is running")
+				return nil
+			}
+			emit("stderr", "the service "+unit+" did not start after the deploy:")
+			if out, _ := exec.CommandContext(rctx, "journalctl", "-u", unit, "-n", "30", "--no-pager").CombinedOutput(); len(out) > 0 {
+				for _, l := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+					emit("stderr", l)
+				}
+			}
+			return fmt.Errorf("%s did not start after the deploy", unit)
+		}
+	case a.StartCmd != "" && a.Runtime != "static" && sysunit.Exists(a.Name):
+		return func(emit func(stream, text string)) error {
+			rctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			if out, err := exec.CommandContext(rctx, "systemctl", "restart", sysunit.UnitName(a.Name)).CombinedOutput(); err != nil {
+				log.Printf("restart %s after deploy: %v: %s", a.Name, err, strings.TrimSpace(string(out)))
+			}
+			return nil
 		}
 	}
-	return res
+	return nil
 }
 
 // refuseDeploy reports why a deploy didn't start, in the deploy's own log.

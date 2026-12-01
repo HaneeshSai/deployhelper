@@ -14,6 +14,7 @@ import Databases from './pages/Databases'
 import DatabaseView from './pages/DatabaseView'
 import Services from './pages/Services'
 import Caddy from './pages/Caddy'
+import AutoDeploy from './pages/AutoDeploy'
 import SignIn from './pages/SignIn'
 import InsecureBanner from './components/InsecureBanner'
 import ChangePassword from './components/ChangePassword'
@@ -75,6 +76,12 @@ export default function App() {
               <rect x="9" y="9" width="5" height="5" rx="1" />
             </svg>
             <span>Sites &amp; apps</span>
+          </NavLink>
+          <NavLink to="/auto-deploy">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5V5h-2.5" />
+            </svg>
+            <span>Auto-deploy</span>
           </NavLink>
           <NavLink to="/metrics">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -153,6 +160,7 @@ export default function App() {
             <Route path="/" element={<Dashboard />} />
             <Route path="/apps" element={<Apps />} />
             <Route path="/apps/new" element={<NewApp />} />
+            <Route path="/auto-deploy" element={<AutoDeploy />} />
             <Route path="/apps/:id" element={<AppDetail />} />
             <Route path="/services" element={<Services />} />
             <Route path="/caddy" element={<Caddy />} />

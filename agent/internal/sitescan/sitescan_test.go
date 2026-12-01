@@ -221,9 +221,9 @@ func TestCaddyPlaceholderRootsAreNotFollowed(t *testing.T) {
 }
 
 func TestListenersAreMatchedToTheirServiceOrContainer(t *testing.T) {
-	old := readCgroup
-	defer func() { readCgroup = old }()
-	readCgroup = func(pid int) string {
+	old := ReadCgroup
+	defer func() { ReadCgroup = old }()
+	ReadCgroup = func(pid int) string {
 		return map[int]string{
 			10: "0::/system.slice/myapi.service\n",
 			11: "0::/user.slice/user-1000.slice/user@1000.service/app.slice/worker.service\n",
@@ -323,5 +323,34 @@ func TestNodeInTheOwnersNvmIsLoadedForDeploys(t *testing.T) {
 	homeOf = func(int) string { return weird }
 	if p := Inspect(filepath.Join(proj, "dist")); p.NodeSetup != "" {
 		t.Errorf("an unsafe home folder was put in a shell line: %q", p.NodeSetup)
+	}
+}
+
+func TestBackendFrameworksAndPrismaAreRecognised(t *testing.T) {
+	cases := []struct {
+		pkg, framework string
+		prisma         bool
+	}{
+		{`{"dependencies":{"express":"4","@prisma/client":"5"},"devDependencies":{"prisma":"5"}}`, "Node (Express)", true},
+		{`{"dependencies":{"fastify":"4"}}`, "Node (Fastify)", false},
+		{`{"dependencies":{"@nestjs/core":"10","@nestjs/common":"10"}}`, "Node (NestJS)", false},
+		{`{"dependencies":{"koa":"2"}}`, "Node (Koa)", false},
+		// a frontend that happens to ship an express dev server is still a frontend
+		{`{"dependencies":{"express":"4","react":"18"},"devDependencies":{"vite":"5"}}`, "React (Vite)", false},
+	}
+	for _, c := range cases {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "package.json"), c.pkg)
+		p := Inspect(dir)
+		if p.Framework != c.framework || p.Prisma != c.prisma {
+			t.Errorf("%s -> %q prisma=%v, want %q prisma=%v", c.pkg, p.Framework, p.Prisma, c.framework, c.prisma)
+		}
+	}
+	// a schema file counts even without the dependency listed
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "package.json"), `{"dependencies":{"express":"4"}}`)
+	write(t, filepath.Join(dir, "prisma", "schema.prisma"), "datasource db {}")
+	if !Inspect(dir).Prisma {
+		t.Error("prisma/schema.prisma should be detected")
 	}
 }

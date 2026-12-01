@@ -39,6 +39,7 @@ type Project struct {
 	BuildCmd    string `json:"buildCmd"`    // the project's own build script, if it has one
 	InstallCmd  string `json:"installCmd"`  // how to install its dependencies, from its lockfile
 	NodeSetup   string `json:"nodeSetup"`   // lines that make node available when it is only in the owner's nvm
+	Prisma      bool   `json:"prisma"`      // uses Prisma, so a deploy may need to update the database schema
 	PackageName string `json:"packageName"` // name in package.json
 
 	IsGit      bool   `json:"isGit"`
@@ -122,6 +123,14 @@ func framework(p *packageJSON) string {
 		return "Next.js"
 	case p.has("react-scripts"):
 		return "React (Create React App)"
+	case p.has("@nestjs/core"):
+		return "Node (NestJS)"
+	case p.has("fastify") && !p.has("react") && !p.has("vue"):
+		return "Node (Fastify)"
+	case p.has("express") && !p.has("react") && !p.has("vue") && !p.has("vite"):
+		return "Node (Express)"
+	case p.has("koa") && !p.has("react"):
+		return "Node (Koa)"
 	case p.has("@sveltejs/kit"):
 		return "SvelteKit"
 	case p.has("astro"):
@@ -202,6 +211,7 @@ func Inspect(root string) Project {
 		}
 		pr.InstallCmd = install
 		pr.NodeSetup = nodeSetupFor(pkgDir)
+		pr.Prisma = usesPrisma(pkgDir, pkg)
 		pr.Framework = framework(pkg)
 	} else if pr.HasIndex {
 		pr.Framework = "Plain HTML"
@@ -425,4 +435,12 @@ func nodeSetupFor(dir string) string {
 		return ""
 	}
 	return "export NVM_DIR=" + nvm + "\n. \"$NVM_DIR/nvm.sh\""
+}
+
+// usesPrisma reports whether the project has a Prisma schema or depends on Prisma.
+func usesPrisma(dir string, p *packageJSON) bool {
+	if _, err := os.Stat(filepath.Join(dir, "prisma", "schema.prisma")); err == nil {
+		return true
+	}
+	return p != nil && (p.has("prisma") || p.has("@prisma/client"))
 }

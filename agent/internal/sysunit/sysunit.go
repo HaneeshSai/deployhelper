@@ -198,3 +198,53 @@ func RecentLogs(ctx context.Context, appName string, lines int) (string, error) 
 	b, err := cmd.CombinedOutput()
 	return string(b), err
 }
+
+// ExistsUnit reports whether systemd knows the unit: a file in the unit folder, or
+// any unit file on the system (an adopted service lives wherever its owner put it).
+func ExistsUnit(ctx context.Context, unit string) bool {
+	if _, err := os.Stat(filepath.Join(UnitDir(), unit)); err == nil {
+		return true
+	}
+	if !systemctlAvailable() {
+		return false
+	}
+	return exec.CommandContext(ctx, "systemctl", "cat", "--no-pager", "--", unit).Run() == nil
+}
+
+// ControlUnit starts, stops or restarts a unit by its full name. It does not check
+// that the unit exists; callers do.
+func ControlUnit(ctx context.Context, action, unit string, opt privileged.Options) error {
+	var args []string
+	switch action {
+	case "start":
+		args = []string{"enable", "--now", unit}
+	case "stop":
+		args = []string{"disable", "--now", unit}
+	case "restart":
+		args = []string{"restart", unit}
+	default:
+		return fmt.Errorf("unknown action %q", action)
+	}
+	if !systemctlAvailable() {
+		return nil
+	}
+	return runPrivileged(ctx, opt, "systemctl", args...)
+}
+
+// StatusUnit is `systemctl is-active` for a unit by its full name.
+func StatusUnit(ctx context.Context, unit string) (string, error) {
+	if !systemctlAvailable() {
+		return "unknown (dev mode, no systemd)", nil
+	}
+	b, _ := exec.CommandContext(ctx, "systemctl", "is-active", unit).CombinedOutput()
+	return strings.TrimSpace(string(b)), nil
+}
+
+// RecentLogsUnit returns the last lines of a unit's journal.
+func RecentLogsUnit(ctx context.Context, unit string, lines int) (string, error) {
+	if !systemctlAvailable() {
+		return "", fmt.Errorf("journalctl not available on this host (dev mode)")
+	}
+	b, err := exec.CommandContext(ctx, "journalctl", "-u", unit, "-n", fmt.Sprintf("%d", lines), "--no-pager").CombinedOutput()
+	return string(b), err
+}

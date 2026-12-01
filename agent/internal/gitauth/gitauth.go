@@ -28,9 +28,13 @@ const (
 	None  Method = "none"  // public repository
 	SSH   Method = "ssh"   // per-app deploy key
 	Token Method = "token" // HTTPS access token
+	// System uses the server's own git access, as a person logged in as root would: root's
+	// SSH keys and stored credentials. It is what a hand-made deploy script already relies
+	// on, so an existing project keeps working without new keys on GitHub. Nothing is isolated.
+	System Method = "system"
 )
 
-func (m Method) Valid() bool { return m == None || m == SSH || m == Token }
+func (m Method) Valid() bool { return m == None || m == SSH || m == Token || m == System }
 
 // ---- deploy keys ----
 
@@ -197,6 +201,16 @@ func withGitSuffix(p string) string {
 // text, or silently reuse a different saved login instead of the app's own.
 const NoCredentialHelper = "-c credential.helper="
 
+// GitPrefix is `git` plus the flags every deploy command carries: with an isolated access
+// method the credential helpers are off, so a token never reaches a helper or
+// ~/.git-credentials; with the server's own access they are left as they are.
+func GitPrefix(m Method) string {
+	if m == System {
+		return "git"
+	}
+	return "git " + NoCredentialHelper
+}
+
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 const askPassScript = `#!/bin/sh
@@ -226,6 +240,11 @@ func Env(p layout.Paths, appID string, method Method, tokenUser, token string) [
 
 // EnvWith is Env with the helper files in places of the caller's choosing.
 func EnvWith(askPass, knownHosts, keyPath string, method Method, tokenUser, token string) []string {
+	if method == System {
+		// The server's own access: the ~/.ssh keys and credential helper of whoever runs git.
+		// Only a prompt that would hang a background deploy is switched off.
+		return []string{"GIT_TERMINAL_PROMPT=0"}
+	}
 	env := []string{"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=" + askPass}
 	// -F /dev/null ignores ~/.ssh/config and /etc/ssh/ssh_config so a deploy behaves the
 	// same on every server (no reused ControlMaster connections, agents or proxies).
@@ -273,7 +292,11 @@ func TestAccess(ctx context.Context, p layout.Paths, appID string, method Method
 
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-c", "credential.helper=", "ls-remote", "--heads", "--", repoURL)
+	args := []string{"-c", "credential.helper=", "ls-remote", "--heads", "--", repoURL}
+	if method == System {
+		args = args[2:] // the server's own credential helper is the point
+	}
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = append(runner.BaseEnv(), Env(p, appID, method, tokenUser, token)...)
 	cmd.Dir = "/"
 	// git spawns helpers that can outlive it; don't wait on their pipes forever.

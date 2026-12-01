@@ -32,6 +32,10 @@ import type {
   DirListing,
   AppsDir,
   SitesScan,
+  WebhookDelivery,
+  WebhookBase,
+  AdoptItem,
+  AdoptResult,
 } from './types'
 
 const SITE_URL = import.meta.env.VITE_SITE_URL ?? 'http://localhost:3000'
@@ -229,6 +233,10 @@ export const api = {
   getWebhookDomain: () => request<{ domain: string }>('/api/system/webhook-domain'),
   setWebhookDomain: (domain: string, sudoPassword?: string) =>
     request<{ domain: string }>('/api/system/webhook-domain', { method: 'PUT', body: JSON.stringify({ domain, sudoPassword }) }),
+  webhookBase: () => request<WebhookBase>('/api/system/webhook-base'),
+  webhookLog: (id: string) => request<WebhookDelivery[]>(`/api/apps/${id}/webhook-log`),
+  adoptMany: (items: AdoptItem[]) =>
+    request<{ results: AdoptResult[] }>('/api/apps/adopt-many', { method: 'POST', body: JSON.stringify({ items }) }),
   getConsoleDomain: () => request<{ domain: string; serverIps: string[] }>('/api/system/console-domain'),
   setConsoleDomain: (domain: string, sudoPassword?: string) =>
     request<{ domain: string }>('/api/system/console-domain', { method: 'PUT', body: JSON.stringify({ domain, sudoPassword }) }),

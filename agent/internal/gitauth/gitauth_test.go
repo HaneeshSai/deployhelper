@@ -220,3 +220,22 @@ func TestSSHDeployKeyAgainstARealSSHD(t *testing.T) {
 		t.Errorf("cloned content %q", b)
 	}
 }
+
+func TestTheServersOwnAccessKeepsRootsCredentialsAndHelpers(t *testing.T) {
+	if !System.Valid() || Method("anything-else").Valid() {
+		t.Fatal("system must be a valid method and unknown ones must not be")
+	}
+	env := Env(paths(t), "app-1", System, "", "")
+	if len(env) != 1 || env[0] != "GIT_TERMINAL_PROMPT=0" {
+		t.Errorf("the server's own access must not be isolated or given an askpass/ssh override: %v", env)
+	}
+	// no credential helper is switched off, and a URL is not rewritten
+	if GitPrefix(System) != "git" || GitPrefix(SSH) != "git "+NoCredentialHelper || GitPrefix(None) != "git "+NoCredentialHelper {
+		t.Errorf("prefixes: %q %q %q", GitPrefix(System), GitPrefix(SSH), GitPrefix(None))
+	}
+	for _, raw := range []string{"git@github.com:acme/app.git", "https://github.com/acme/app.git"} {
+		if got, err := NormalizeRepoURL(System, raw); err != nil || got != raw {
+			t.Errorf("NormalizeRepoURL(system, %q) = %q, %v", raw, got, err)
+		}
+	}
+}
