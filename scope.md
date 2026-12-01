@@ -5,12 +5,12 @@ Items are grouped by area; the "Next up" list is the suggested order.
 
 ## Next up (suggested order)
 
-1. Owner password, so the port can be opened safely (see Security).
-2. Attach a database to an app (inject its connection string as an env var).
-3. Deploy lock, health-check gate and rollback.
-4. HTTPS for the panel itself, for remote access without an SSH tunnel (webhooks no longer need this — see the webhook domain in progress.md).
-5. Real-server dry runs on every supported distro.
-6. Push the repo to GitHub (it has no commits yet), then add CI.
+1. Attach a database to an app (inject its connection string as an env var).
+2. Deploy lock, health-check gate and rollback.
+3. HTTPS for the panel itself, for remote access without an SSH tunnel (webhooks no longer need this — see the webhook domain in progress.md).
+4. Real-server dry runs on every supported distro.
+5. Turn an existing service or hand-written Caddy site into a full deployhelper app (deploys, env, webhook).
+6. Manage MySQL/MariaDB, Redis and MongoDB like PostgreSQL (today they are only discovered).
 
 ## Deploy loop
 
@@ -24,14 +24,14 @@ Items are grouped by area; the "Next up" list is the suggested order.
 - Failure notifications (email, Slack, Discord, generic webhook).
 - GitLab and Bitbucket webhook signatures (GitHub's HMAC only, so far).
 - The webhook domain currently needs a plain manual A record, same as an app; no automation.
-- Import existing hand-written Caddy sites so they show up as apps.
+- Adopt an existing hand-written Caddy site or systemd service as an app (they are listed and editable now, but not yet deployable).
 - Order deploy history by row id (timestamps are second-resolution).
 - Build on push to other branches (preview deploys).
 - Cron jobs and background workers as first-class app types.
 
 ## Security and access
 
-- **Lightweight owner password**: set on first visit, hashed in SQLite, no Postgres needed. This is what makes opening the port safe.
+- Owner password: rate-limit and lockout tuning, 2FA, and a "forgot password" that doesn't need shell access.
 - HTTPS for the panel: Caddy on a name that needs no domain (sslip.io) or a Cloudflare quick tunnel.
 - Trusted-proxy handling for rate limits behind a reverse proxy.
 - Run apps as per-app unprivileged Linux users. Everything currently runs as root.

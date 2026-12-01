@@ -330,7 +330,17 @@ func Apply(ctx context.Context, opt Options, managed string) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if next == string(cur) {
+	return ApplyContent(ctx, opt, string(cur), next)
+}
+
+// ApplyContent replaces the whole Caddyfile (currently cur) with next, with the
+// same safety net as Apply: Caddy validates it first, the old file is backed up,
+// and if the reload fails the old file is put back.
+func ApplyContent(ctx context.Context, opt Options, cur, next string) (*Result, error) {
+	if !Installed() {
+		return nil, errors.New("Caddy isn't installed on this server; install it from the System page first")
+	}
+	if next == cur {
 		return &Result{}, nil
 	}
 	if err := validate(ctx, opt.TempDir, next); err != nil {
@@ -338,7 +348,7 @@ func Apply(ctx context.Context, opt Options, managed string) (*Result, error) {
 	}
 
 	priv := privileged.Options{Password: opt.SudoPassword}
-	bak, err := backup(opt.BackupDir, string(cur))
+	bak, err := backup(opt.BackupDir, cur)
 	if err != nil {
 		return nil, fmt.Errorf("could not back up the Caddyfile: %w", err)
 	}
@@ -347,7 +357,7 @@ func Apply(ctx context.Context, opt Options, managed string) (*Result, error) {
 	}
 	if err := reload(ctx, priv, opt.Path); err != nil {
 		// Put the working file back so the site keeps serving.
-		if _, rerr := run(ctx, priv, string(cur), "tee", opt.Path); rerr == nil {
+		if _, rerr := run(ctx, priv, cur, "tee", opt.Path); rerr == nil {
 			_ = reload(ctx, priv, opt.Path)
 		}
 		if errors.Is(err, privileged.ErrBadPassword) {
@@ -356,4 +366,66 @@ func Apply(ctx context.Context, opt Options, managed string) (*Result, error) {
 		return nil, fmt.Errorf("Caddy failed to reload, so the previous Caddyfile was restored: %w", err)
 	}
 	return &Result{Changed: true, Backup: bak}, nil
+}
+
+// Validate checks content with `caddy validate` without touching the real file.
+func Validate(ctx context.Context, tempDir, content string) error {
+	if !Installed() {
+		return errors.New("Caddy isn't installed on this server")
+	}
+	return validate(ctx, tempDir, content)
+}
+
+// Read returns the Caddyfile. A missing file reads as empty. When the file isn't
+// readable by the agent's user, the sudo password (if given) is used to read it.
+func Read(ctx context.Context, path, sudoPassword string) (string, error) {
+	b, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		return string(b), nil
+	case os.IsNotExist(err):
+		return "", nil
+	case !os.IsPermission(err):
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	out, err := run(ctx, privileged.Options{Password: sudoPassword}, "", "cat", path)
+	if err != nil {
+		return "", err
+	}
+	return out + "\n", nil
+}
+
+// Backup is one saved earlier version of the Caddyfile.
+type Backup struct {
+	Name string `json:"name"`
+	Time string `json:"time"`
+	Size int64  `json:"size"`
+}
+
+// Backups lists the saved versions, newest first.
+func Backups(dir string) []Backup {
+	entries, _ := filepath.Glob(filepath.Join(dir, "Caddyfile-*"))
+	sort.Sort(sort.Reverse(sort.StringSlice(entries)))
+	var out []Backup
+	for _, e := range entries {
+		fi, err := os.Stat(e)
+		if err != nil {
+			continue
+		}
+		name := filepath.Base(e)
+		out = append(out, Backup{Name: name, Time: strings.TrimPrefix(name, "Caddyfile-"), Size: fi.Size()})
+	}
+	return out
+}
+
+// ReadBackup returns a saved version by name; the name must be one of Backups'.
+func ReadBackup(dir, name string) (string, error) {
+	if filepath.Base(name) != name || !strings.HasPrefix(name, "Caddyfile-") {
+		return "", errors.New("unknown backup")
+	}
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		return "", errors.New("unknown backup")
+	}
+	return string(b), nil
 }

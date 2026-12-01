@@ -25,6 +25,7 @@ import (
 	"deployhelper/agent/internal/gitauth"
 	"deployhelper/agent/internal/layout"
 	"deployhelper/agent/internal/metrics"
+	"deployhelper/agent/internal/ownerauth"
 	"deployhelper/agent/internal/privileged"
 	"deployhelper/agent/internal/runner"
 	"deployhelper/agent/internal/wsstream"
@@ -48,8 +49,11 @@ func main() {
 			return
 		case "setup":
 			os.Exit(runSetup(os.Args[2:]))
+		case "passwd":
+			_ = godotenv.Load()
+			os.Exit(main_passwd())
 		default:
-			fmt.Fprintf(os.Stderr, "unknown command %q\nusage: deployhelperd [version | setup --tools git,caddy,node,postgres]\n", os.Args[1])
+			fmt.Fprintf(os.Stderr, "unknown command %q\nusage: deployhelperd [version | setup --tools git,caddy,node,postgres | passwd [--stdin]]\n", os.Args[1])
 			os.Exit(2)
 		}
 	}
@@ -57,13 +61,23 @@ func main() {
 	// A local .env is optional; real environment variables win over it.
 	_ = godotenv.Load()
 
-	authDisabled := strings.EqualFold(os.Getenv("DEPLOYHELPER_AUTH"), "off")
+	// How people sign in:
+	//   DEPLOYHELPER_AUTH=off        no login (loopback only, see bind.go)
+	//   DEPLOYHELPER_AUTH=password   one owner password stored in the agent's SQLite
+	//   DATABASE_URL set             accounts in Postgres
+	//   neither                      the owner password (no Postgres needed)
+	authMode := strings.ToLower(os.Getenv("DEPLOYHELPER_AUTH"))
+	authDisabled := authMode == "off"
 	allowPublic := os.Getenv("DEPLOYHELPER_ALLOW_PUBLIC_NOAUTH") == "1"
 	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" && !authDisabled {
-		log.Fatal("DATABASE_URL is required (Postgres for accounts), or set DEPLOYHELPER_AUTH=off to run without a login. For local dev run `npm run db:start` and copy agent/.env.example to agent/.env")
+	ownerMode := !authDisabled && (authMode == "password" || dbURL == "")
+
+	listen := os.Getenv("DEPLOYHELPER_ADDR")
+	if listen == "" && ownerMode {
+		// Until you choose to expose it, the panel is only reachable from this machine.
+		listen = "127.0.0.1:8099"
 	}
-	addr, err := chooseAddr(os.Getenv("DEPLOYHELPER_ADDR"), authDisabled, allowPublic)
+	addr, err := chooseAddr(listen, authDisabled, allowPublic)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -90,10 +104,29 @@ func main() {
 	}
 	defer database.Close()
 
-	// Accounts live in Postgres. With the login off there are no accounts, so no
-	// database is needed at all.
+	// The owner password lives in the agent's own SQLite database.
+	var owner *ownerauth.Store
+	if ownerMode {
+		owner, err = ownerauth.Open(database.DB, paths.Data)
+		if err != nil {
+			log.Fatalf("owner password: %v", err)
+		}
+		// DEPLOYHELPER_PASSWORD sets the password when starting. Prefer
+		// `deployhelperd passwd`, which doesn't leave the password in an env file.
+		if pw := os.Getenv("DEPLOYHELPER_PASSWORD"); pw != "" {
+			if configured, _ := owner.Configured(context.Background()); !configured {
+				if err := owner.Set(context.Background(), pw); err != nil {
+					log.Fatalf("DEPLOYHELPER_PASSWORD: %v", err)
+				}
+				log.Printf("owner password set from DEPLOYHELPER_PASSWORD; remove it from the environment now")
+			}
+		}
+	}
+
+	// Accounts live in Postgres. With the login off, or the owner password in
+	// use, there are no accounts, so no Postgres is needed for them.
 	var authStore *authdb.Store
-	if !authDisabled {
+	if !authDisabled && !ownerMode {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		authStore, err = authdb.Open(ctx, dbURL)
 		cancel()
@@ -114,6 +147,8 @@ func main() {
 		AllowPublicNoAuth: allowPublic,
 		AllowedHosts:      splitList(os.Getenv("DEPLOYHELPER_ALLOWED_HOSTS")),
 		Version:           version,
+		Owner:             owner,
+		LoopbackOnly:      isLoopbackAddr(addr),
 	}
 	if dbURL != "" {
 		if pc, err := pgx.ParseConfig(dbURL); err == nil {
@@ -147,6 +182,15 @@ func main() {
 		log.Printf("no built UI found at %s (run the Vite dev server separately during development)", staticDir)
 	}
 
+	if owner != nil {
+		if configured, _ := owner.Configured(context.Background()); !configured {
+			if cfg.LoopbackOnly {
+				log.Printf("no password yet: open the console and choose one (or run `deployhelperd passwd`)")
+			} else if code, err := owner.SetupCode(context.Background()); err == nil && code != "" {
+				log.Printf("no password yet. Open the console and choose one with this setup code: %s (also in %s)", code, filepath.Join(paths.Data, "setup-code"))
+			}
+		}
+	}
 	if authDisabled {
 		if allowPublic {
 			log.Printf("WARNING: the login is turned off AND the panel is open to the network on %s; anyone who can reach it controls this server", addr)
@@ -175,4 +219,18 @@ func withLogging(next http.Handler) http.Handler {
 		log.Printf("%s %s", req.Method, req.URL.Path)
 		next.ServeHTTP(w, req)
 	})
+}
+
+// isLoopbackAddr reports whether a listen address only accepts connections from
+// this machine.
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

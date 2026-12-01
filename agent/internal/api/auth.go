@@ -20,6 +20,7 @@ import (
 
 	"deployhelper/agent/internal/authdb"
 	"deployhelper/agent/internal/layout"
+	"deployhelper/agent/internal/ownerauth"
 )
 
 const (
@@ -53,6 +54,13 @@ type Config struct {
 	AllowPublicNoAuth bool
 	AllowedHosts      []string
 	Version           string
+
+	// Owner is the single-password login (no Postgres needed). When it is set it
+	// replaces the account login. LoopbackOnly says the panel can only be reached
+	// from this machine, in which case the first password can be chosen in the
+	// browser without a setup code.
+	Owner        *ownerauth.Store
+	LoopbackOnly bool
 }
 
 type ctxKey struct{}
@@ -101,7 +109,7 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 
 func isPublicPath(p string) bool {
 	switch p {
-	case "/api/auth/login", "/api/auth/register", "/api/auth/logout":
+	case "/api/auth/login", "/api/auth/register", "/api/auth/logout", "/api/auth/status", "/api/auth/setup":
 		return true
 	}
 	// GitHub calls webhooks; they authenticate with an HMAC signature instead.
@@ -149,6 +157,26 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 		local := &authdb.User{ID: "local", Email: "local"}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, local)))
+		})
+	}
+	if s.Cfg.Owner != nil {
+		owner := &authdb.User{ID: "owner", Email: "owner"}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if isPublicPath(r.URL.Path) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			ok, err := s.ownerSignedIn(r)
+			if err != nil {
+				log.Printf("session lookup: %v", err)
+				writeErr(w, http.StatusInternalServerError, errors.New("auth unavailable"))
+				return
+			}
+			if !ok {
+				writeErr(w, http.StatusUnauthorized, errors.New("not signed in"))
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, owner)))
 		})
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -292,6 +320,10 @@ func validEmail(email string) bool {
 var errNoAccounts = errors.New("sign-in is turned off on this server")
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	if s.Cfg.Owner != nil {
+		writeErr(w, http.StatusNotFound, errors.New("this server uses a single owner password; open the console and set it there"))
+		return
+	}
 	if s.Auth == nil {
 		writeErr(w, http.StatusNotFound, errNoAccounts)
 		return
@@ -342,6 +374,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if s.Cfg.Owner != nil {
+		s.handleOwnerLogin(w, r)
+		return
+	}
 	if s.Auth == nil {
 		writeErr(w, http.StatusNotFound, errNoAccounts)
 		return
@@ -383,6 +419,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if s.Cfg.Owner != nil {
+		if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
+			_ = s.Cfg.Owner.EndSession(r.Context(), c.Value)
+		}
+		clearSessionCookie(w)
+		writeJSON(w, http.StatusOK, map[string]string{"status": "signed out"})
+		return
+	}
 	if s.Auth == nil {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "signed out"})
 		return

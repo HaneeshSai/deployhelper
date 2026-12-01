@@ -5,13 +5,17 @@
 #
 # Options (add after `bash -s --`):
 #   --tools=git,caddy,node,postgres   what to install besides the agent (default: all four; "none" skips)
-#   --public                          listen on every network interface with NO login (see below)
+#   --password[=PASSWORD]             set the console's owner password now (asks for it if you give no value)
+#   --public                          listen on every network interface (needs a password; see below)
 #   --no-swap                         don't add a swap file on small servers
 #   --uninstall                       remove the agent, keep your data and apps
 #
-# The console has no login yet, and it includes a root terminal, so by default
-# it listens on 127.0.0.1 only and you reach it through an SSH tunnel. --public
-# exposes it to the network: anyone who finds the port controls the server.
+# The console includes a root terminal, so it is protected by one owner password
+# (stored hashed, never in the agent's settings file). Give it with --password, or
+# leave it out and choose it on first visit. By default the console listens on
+# 127.0.0.1 only and you reach it through an SSH tunnel; --public listens on the
+# network too, and then the password is what stands between the internet and a
+# root shell, so choose a long one.
 set -euo pipefail
 
 BASE_URL="${DEPLOYHELPER_BASE_URL:-https://deployhelper.haneesh.site}"
@@ -21,8 +25,10 @@ TOOLS="git,caddy,node,postgres"
 PUBLIC=0
 SWAP=1
 UNINSTALL=0
+ASK_PASSWORD=0
+PASSWORD="${DEPLOYHELPER_PASSWORD:-}"
 
-usage() { sed -n '2,16p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,20p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; }
 say()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -31,6 +37,8 @@ for arg in "$@"; do
   case "$arg" in
     --tools=*)   TOOLS="${arg#--tools=}" ;;
     --public)    PUBLIC=1 ;;
+    --password)  ASK_PASSWORD=1 ;;
+    --password=*) PASSWORD="${arg#--password=}" ;;
     --no-swap)   SWAP=0 ;;
     --uninstall) UNINSTALL=1 ;;
     -h|--help)   usage; exit 0 ;;
@@ -136,18 +144,46 @@ set_env()   { local k="$1" v="$2"; touch "$ENV_FILE"; chmod 600 "$ENV_FILE"
               if grep -q "^$k=" "$ENV_FILE"; then sed -i "s|^$k=.*|$k=$v|" "$ENV_FILE"; else echo "$k=$v" >> "$ENV_FILE"; fi; }
 unset_env() { [ -f "$ENV_FILE" ] && sed -i "/^$1=/d" "$ENV_FILE" || true; }
 
-set_env DEPLOYHELPER_AUTH off
+# The login is the owner password (see deployhelperd passwd). It is never put in
+# this file: the installer hands it to the agent, which stores only a hash.
+set_env DEPLOYHELPER_AUTH password
+unset_env DEPLOYHELPER_PASSWORD
 set_env DEPLOYHELPER_DATA_DIR "$DATA_DIR"
 set_env DEPLOYHELPER_APPS_DIR "$APPS_DIR"
 set_env DEPLOYHELPER_WEB_DIR "$WEB_DIR"
 set_env DEPLOYHELPER_CADDYFILE "$PREFIX/etc/caddy/Caddyfile"
+unset_env DEPLOYHELPER_ALLOW_PUBLIC_NOAUTH
 if [ "$PUBLIC" = 1 ]; then
   set_env DEPLOYHELPER_ADDR "0.0.0.0:$PORT"
-  set_env DEPLOYHELPER_ALLOW_PUBLIC_NOAUTH 1
 else
   set_env DEPLOYHELPER_ADDR "127.0.0.1:$PORT"
-  unset_env DEPLOYHELPER_ALLOW_PUBLIC_NOAUTH
 fi
+
+# ask_password reads the owner password twice from the terminal (not from the
+# pipe the script itself came in on), without echoing it.
+ask_password() {
+  [ -r /dev/tty ] || die "--password needs a terminal to ask on; give it as --password=VALUE or set DEPLOYHELPER_PASSWORD"
+  local a b
+  while :; do
+    printf 'Choose the console password (8-72 characters): ' >/dev/tty; IFS= read -rs a </dev/tty; printf '\n' >/dev/tty
+    printf 'Repeat it: ' >/dev/tty;                                     IFS= read -rs b </dev/tty; printf '\n' >/dev/tty
+    if [ "${#a}" -lt 8 ] || [ "${#a}" -gt 72 ]; then warn "use between 8 and 72 characters"; continue; fi
+    [ "$a" = "$b" ] && break
+    warn "the two passwords differ, try again"
+  done
+  PASSWORD="$a"
+}
+
+# apply_password stores the password (as a hash) in the agent's database.
+apply_password() {
+  [ -n "$PASSWORD" ] || return 0
+  say "setting the console password"
+  printf '%s\n' "$PASSWORD" | DEPLOYHELPER_DATA_DIR="$DATA_DIR" DEPLOYHELPER_APPS_DIR="$APPS_DIR" "$BIN" passwd --stdin \
+    || die "could not set the password (it must be 8 to 72 characters)"
+  PASSWORD=""
+}
+[ "$ASK_PASSWORD" = 1 ] && [ -z "$PASSWORD" ] && ask_password
+if [ "$TEST" != 1 ]; then apply_password; fi
 
 ensure_swap
 
@@ -205,17 +241,34 @@ LOGIN_USER="${SUDO_USER:-root}"
 echo
 say "deployhelper $VERSION is running"
 echo
+CONFIGURED=0
+if [ -n "$(curl -fsS "http://127.0.0.1:$PORT/api/auth/status" 2>/dev/null | grep -o '"configured":true')" ]; then CONFIGURED=1; fi
 if [ "$PUBLIC" = 1 ]; then
-  printf '\033[1;33m  The console is open at http://%s:%s with NO login.\033[0m\n' "$IP" "$PORT"
-  echo "  It includes a root terminal: anyone who finds this port controls the server."
-  echo "  Open the port in your provider's firewall only while you test, and re-run"
-  echo "  this installer without --public afterwards."
+  echo "  The console is at http://$IP:$PORT"
+  if [ "$CONFIGURED" = 1 ]; then
+    echo "  Sign in with the password you set. It guards a root terminal, so keep it long"
+    echo "  and put the console behind HTTPS before you rely on it."
+  else
+    printf '\033[1;33m  No password is set yet.\033[0m Anyone who opens that address first could choose one,\n'
+    echo "  so the console asks for this one-time setup code:"
+    echo
+    echo "    $(cat "$DATA_DIR/setup-code" 2>/dev/null || echo 'see: journalctl -u deployhelper-agent | grep "setup code"')"
+    echo
+    echo "  Or set it right now on this server:  sudo $BIN passwd"
+  fi
 else
   echo "  Open the console from your own computer:"
   echo
   echo "    ssh -L $PORT:127.0.0.1:$PORT $LOGIN_USER@$IP"
   echo "    then visit  http://localhost:$PORT"
+  if [ "$CONFIGURED" = 1 ]; then
+    echo "  and sign in with the password you set."
+  else
+    echo "  and choose a password on first visit (or run:  sudo $BIN passwd)."
+  fi
 fi
+echo
+echo "  Forgot the password?  sudo $BIN passwd   (run it on the server)"
 echo
 echo "  Status:     systemctl status deployhelper-agent"
 echo "  Logs:       journalctl -u deployhelper-agent -f"

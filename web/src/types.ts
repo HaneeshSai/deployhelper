@@ -100,7 +100,7 @@ export type UpdateAppBody = {
 
 export type ServiceAction = 'start' | 'stop' | 'restart'
 
-export type SystemInfo = { appsDir: string; dataDir: string; root: boolean; auth: boolean; version: string }
+export type SystemInfo = { appsDir: string; dataDir: string; root: boolean; auth: boolean; authMode: 'none' | 'owner' | 'accounts'; version: string }
 
 export type DeployLog = {
   id: string
@@ -261,3 +261,92 @@ export type FwStatus = {
   rules?: FwRule[]
   protected?: string[]
 }
+
+// ---- discovery and management of what already runs on the server ----
+
+export type ServiceRow = {
+  unit: string
+  name: string
+  description: string
+  load: string
+  active: string
+  sub: string
+  enabled: string
+  path: string
+  origin: 'custom' | 'package' | 'runtime'
+  protected: boolean
+  why?: string
+  app?: string
+  appId?: string
+  self?: boolean
+}
+
+export type ServiceDetail = ServiceRow & {
+  execStart: string
+  workingDirectory: string
+  user: string
+  mainPid: number
+  memoryBytes: number
+  activeSince: string
+  restarts: number
+  unitFile: string
+}
+
+export type CaddySite = {
+  kind: 'global' | 'snippet' | 'site'
+  head: string
+  addresses: string[] | null
+  body: string
+  raw: string
+  managed: boolean
+  braceless: boolean
+  upstreams: string[] | null
+  roots: string[] | null
+  redirects: string[] | null
+  features: string[] | null
+  app?: string
+  appId?: string
+  index: number
+}
+
+export type CaddyScan = {
+  installed: boolean
+  running: boolean
+  path: string
+  exists: boolean
+  content: string
+  sites: CaddySite[]
+  hasManagedSection: boolean
+  valid?: boolean
+  problem?: string
+}
+
+export type CaddyBackup = { name: string; time: string; size: number }
+
+export type DbEngine = {
+  id: string
+  name: string
+  installed: boolean
+  running: boolean
+  version: string
+  binary: string
+  port: number
+  exposure: '' | 'public' | 'local'
+  units: string[]
+  process: string
+  managed: boolean
+}
+
+export type SqliteFile = { path: string; size: number; modified: string; root: string; app?: string; appId?: string }
+
+export type DbDiscovery = { engines: DbEngine[]; sqlite: SqliteFile[]; scanned: string[] }
+
+export type DirListing = {
+  path: string
+  parent: string
+  dirs: { name: string; path: string }[]
+  writable: boolean
+  hidden: boolean
+}
+
+export type AppsDir = { path: string; default: string; custom: boolean }

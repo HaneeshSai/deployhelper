@@ -4,6 +4,7 @@ import { api } from '../api'
 import type { AccessMethod } from '../types'
 import AccessMethodPicker from '../components/AccessMethodPicker'
 import { RUNTIME_OPTIONS, RUNTIME_PRESETS } from '../runtimes'
+import FolderPicker from '../components/FolderPicker'
 
 export default function NewApp() {
   const navigate = useNavigate()
@@ -13,6 +14,7 @@ export default function NewApp() {
   const [runtime, setRuntime] = useState('node')
   const [workdir, setWorkdir] = useState('')
   const [appsDir, setAppsDir] = useState('')
+  const [picking, setPicking] = useState(false)
   const [accessMethod, setAccessMethod] = useState<AccessMethod>('none')
   const [accessToken, setAccessToken] = useState('')
   const [accessUser, setAccessUser] = useState('')
@@ -146,13 +148,19 @@ export default function NewApp() {
         </label>
         <label>
           Folder (optional)
-          <input
-            value={workdir}
-            onChange={(e) => setWorkdir(e.target.value)}
-            placeholder={`${appsDir || '<apps folder>'}/${name || '<name>'}/repo`}
-          />
+          <div className="row" style={{ marginBottom: 0 }}>
+            <input
+              value={workdir}
+              onChange={(e) => setWorkdir(e.target.value)}
+              placeholder={`${appsDir || '<apps folder>'}/${name || '<name>'}/repo`}
+            />
+            <button type="button" className="ghost" onClick={() => setPicking(true)}>
+              Browse…
+            </button>
+          </div>
           <span className="hint">
-            Leave empty to let deployhelper manage it. The code is checked out to the folder shown here.
+            Leave empty to use the default apps folder (<code>{appsDir || '…'}</code>, changeable on the System page). Or choose any
+            folder: the code is checked out straight into it, so it must be empty or already be a checkout of this repository.
           </span>
         </label>
         <label>
@@ -187,6 +195,17 @@ export default function NewApp() {
           {submitting ? 'Creating…' : 'Create app'}
         </button>
       </form>
+      {picking && (
+        <FolderPicker
+          title="Choose the folder for this app"
+          start={workdir || appsDir}
+          onClose={() => setPicking(false)}
+          onPick={(p) => {
+            setWorkdir(p)
+            setPicking(false)
+          }}
+        />
+      )}
     </div>
   )
 }

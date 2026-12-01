@@ -12,6 +12,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"deployhelper/agent/internal/services"
 	"deployhelper/agent/internal/sysunit"
 	"deployhelper/agent/internal/wsstream"
 )
@@ -55,6 +56,10 @@ func (s *Server) logUnit(source string) (string, bool) {
 		if src.ID == source {
 			return src.Unit, true
 		}
+	}
+	// Any service on the server (the Services page): unit:<name>.service
+	if name, ok := cutPrefix(source, "unit:"); ok && services.ValidUnit(name) {
+		return name, true
 	}
 	if id, ok := cutPrefix(source, "app:"); ok {
 		if a, err := s.DB.GetApp(id); err == nil {

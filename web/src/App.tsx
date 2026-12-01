@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { NavLink, Route, Routes, useLocation } from 'react-router-dom'
-import { api, LOGIN_URL } from './api'
+import { api, auth, setAuthMode, LOGIN_URL, type AuthStatus } from './api'
 import { Logo } from './components/Logo'
 import ErrorBoundary from './components/ErrorBoundary'
 import Dashboard from './pages/Dashboard'
@@ -12,16 +12,43 @@ import Metrics from './pages/Metrics'
 import Firewall from './pages/Firewall'
 import Databases from './pages/Databases'
 import DatabaseView from './pages/DatabaseView'
+import Services from './pages/Services'
+import Caddy from './pages/Caddy'
+import SignIn from './pages/SignIn'
+import ChangePassword from './components/ChangePassword'
 
 const TerminalPage = lazy(() => import('./pages/Terminal'))
 
 export default function App() {
   // Without a login there is nothing to sign out of.
-  const [hasLogin, setHasLogin] = useState(false)
+  const [status, setStatus] = useState<AuthStatus | null>(null)
+  const [statusError, setStatusError] = useState('')
+  const [changing, setChanging] = useState(false)
   const location = useLocation()
+
+  const refreshStatus = () =>
+    auth
+      .status()
+      .then((st) => {
+        setAuthMode(st.mode)
+        setStatus(st)
+      })
+      .catch((e: Error) => setStatusError(e.message))
+
   useEffect(() => {
-    api.systemInfo().then((i) => setHasLogin(i.auth)).catch(() => {})
+    refreshStatus()
+    // The owner login expires or is reset: show the sign-in screen again.
+    const back = () => setStatus((st) => (st && st.mode === 'owner' ? { ...st, signedIn: false, configured: true } : st))
+    window.addEventListener('dh:unauthorized', back)
+    return () => window.removeEventListener('dh:unauthorized', back)
   }, [])
+
+  if (statusError) return <div className="signin"><p className="error">{statusError}</p></div>
+  if (!status) return <div className="signin"><p className="muted">loading…</p></div>
+  if (status.mode === 'owner' && !status.signedIn) {
+    return <SignIn status={status} onDone={() => refreshStatus()} />
+  }
+  const hasLogin = status.mode !== 'none'
 
   return (
     <div className="layout">
@@ -67,6 +94,20 @@ export default function App() {
             </svg>
             <span>Databases</span>
           </NavLink>
+          <NavLink to="/services">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="8" cy="8" r="2.2" />
+              <path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M3.8 12.2l1.1-1.1M11.1 4.9l1.1-1.1" />
+            </svg>
+            <span>Services</span>
+          </NavLink>
+          <NavLink to="/caddy">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="8" cy="8" r="6" />
+              <path d="M2 8h12M8 2c2 1.8 3 3.8 3 6s-1 4.2-3 6c-2-1.8-3-3.8-3-6s1-4.2 3-6z" />
+            </svg>
+            <span>Caddy</span>
+          </NavLink>
           <NavLink to="/logs">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
               <path d="M3 3.5h10M3 6.5h10M3 9.5h6M3 12.5h8" />
@@ -82,14 +123,25 @@ export default function App() {
         </nav>
         {hasLogin && (
           <div className="sidebar-footer">
+            {status.mode === 'owner' && (
+              <button className="ghost" onClick={() => setChanging(true)}>
+                Change password
+              </button>
+            )}
             <button
               className="ghost"
-              onClick={() => api.logout().catch(() => {}).finally(() => window.location.assign(LOGIN_URL))}
+              onClick={() =>
+                api
+                  .logout()
+                  .catch(() => {})
+                  .finally(() => (status.mode === 'owner' ? refreshStatus() : window.location.assign(LOGIN_URL)))
+              }
             >
               Sign out
             </button>
           </div>
         )}
+        {changing && <ChangePassword onClose={() => setChanging(false)} />}
       </aside>
       <main className="content">
         <div className="page">
@@ -100,6 +152,8 @@ export default function App() {
             <Route path="/apps" element={<Apps />} />
             <Route path="/apps/new" element={<NewApp />} />
             <Route path="/apps/:id" element={<AppDetail />} />
+            <Route path="/services" element={<Services />} />
+            <Route path="/caddy" element={<Caddy />} />
             <Route path="/logs" element={<Logs />} />
             <Route path="/metrics" element={<Metrics />} />
             <Route path="/firewall" element={<Firewall />} />

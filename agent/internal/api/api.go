@@ -88,6 +88,9 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	s.Mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
 	s.Mux.HandleFunc("GET /api/auth/me", s.handleMe)
+	s.Mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
+	s.Mux.HandleFunc("POST /api/auth/setup", s.handleOwnerSetup)
+	s.Mux.HandleFunc("POST /api/auth/password", s.handleOwnerPassword)
 
 	s.Mux.HandleFunc("GET /api/system/status", s.handleSystemStatus)
 	s.Mux.HandleFunc("GET /api/system/info", s.handleSystemInfo)
@@ -108,8 +111,25 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("POST /api/firewall/remove", s.handleFirewallRemove)
 	s.Mux.HandleFunc("POST /api/firewall/enable", s.handleFirewallEnable)
 	s.Mux.HandleFunc("POST /api/firewall/disable", s.handleFirewallDisable)
+	s.Mux.HandleFunc("POST /api/caddy/scan", s.handleCaddyScan)
+	s.Mux.HandleFunc("POST /api/caddy/blocks/add", s.handleCaddyAddBlock)
+	s.Mux.HandleFunc("POST /api/caddy/blocks/edit", s.handleCaddyEditBlock)
+	s.Mux.HandleFunc("POST /api/caddy/blocks/delete", s.handleCaddyDeleteBlock)
+	s.Mux.HandleFunc("POST /api/caddy/file", s.handleCaddySaveFile)
+	s.Mux.HandleFunc("POST /api/caddy/validate", s.handleCaddyValidate)
+	s.Mux.HandleFunc("POST /api/caddy/reload", s.handleCaddyReload)
+	s.Mux.HandleFunc("GET /api/caddy/backups", s.handleCaddyBackups)
+	s.Mux.HandleFunc("POST /api/caddy/restore", s.handleCaddyRestore)
+	s.Mux.HandleFunc("GET /api/services", s.handleServicesList)
+	s.Mux.HandleFunc("GET /api/services/{unit}", s.handleServiceGet)
+	s.Mux.HandleFunc("POST /api/services/{unit}/{action}", s.handleUnitAction)
 	s.Mux.HandleFunc("GET /api/logs/sources", s.handleLogSources)
 	s.Mux.HandleFunc("GET /api/logs/stream", s.handleLogStream)
+	s.Mux.HandleFunc("GET /api/databases/discover", s.handleDatabasesDiscover)
+	s.Mux.HandleFunc("GET /api/system/apps-dir", s.handleGetAppsDir)
+	s.Mux.HandleFunc("PUT /api/system/apps-dir", s.handleSetAppsDir)
+	s.Mux.HandleFunc("GET /api/fs/dirs", s.handleFsDirs)
+	s.Mux.HandleFunc("POST /api/fs/mkdir", s.handleFsMkdir)
 	s.pgRoutes()
 
 	s.Mux.HandleFunc("GET /api/apps", s.handleListApps)
@@ -588,11 +608,12 @@ func (s *Server) handleDeleteApp(w http.ResponseWriter, r *http.Request) {
 // removeAppFolder deletes <apps>/<name> only when the app used the folder
 // deployhelper manages. A folder the user chose is never touched.
 func (s *Server) removeAppFolder(a *db.App) {
-	if a.Workdir != s.Paths.RepoDir(a.Name) || !layout.AppNameRe.MatchString(a.Name) {
+	dir := s.managedFolder(a.Name, a.Workdir)
+	if dir == "" {
 		return
 	}
-	if err := os.RemoveAll(s.Paths.AppDir(a.Name)); err != nil {
-		log.Printf("delete app folder %s: %v", s.Paths.AppDir(a.Name), err)
+	if err := os.RemoveAll(dir); err != nil {
+		log.Printf("delete app folder %s: %v", dir, err)
 	}
 }
 

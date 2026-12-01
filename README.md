@@ -211,19 +211,81 @@ checksum, installs the agent as the `deployhelper-agent` systemd service, and
 installs git, Caddy, Node.js and PostgreSQL through the agent's own `setup`
 command. No database or other backend is needed for the agent itself.
 
-There is no login yet, and the console has a root terminal, so the panel listens
-on `127.0.0.1:8099` only and the installer prints the SSH command to reach it:
+The console has a root terminal, so it is protected by **one owner password**,
+stored hashed in the agent's own SQLite (no Postgres needed). Set it while
+installing, or choose it on your first visit:
+
+```bash
+# ask for it (typed twice, not echoed)
+curl -fsSL https://deployhelper.haneesh.site/install.sh | sudo bash -s -- --password
+# or give it inline (it will be in your shell history)
+curl -fsSL https://deployhelper.haneesh.site/install.sh | sudo bash -s -- --password='a long passphrase'
+```
+
+By default the panel listens on `127.0.0.1:8099` only and the installer prints the
+SSH command to reach it:
 
 ```bash
 ssh -L 8099:127.0.0.1:8099 you@your-server   # then open http://localhost:8099
 ```
 
-Options go after `bash -s --`: `--tools=git,caddy` (or `none`) to choose extras,
-`--public` to listen on every interface with no login (only for a quick test on
-a server nobody else can reach), `--uninstall` to remove the agent while keeping
+Options go after `bash -s --`: `--password[=PASSWORD]` to set the console
+password now, `--tools=git,caddy` (or `none`) to choose extras, `--public` to
+also listen on every interface (the password is then all that stands between the
+internet and a root shell, so make it long and put the console behind HTTPS),
+`--no-swap`, and `--uninstall` to remove the agent while keeping
 `/var/lib/deployhelper`, `/srv/deployhelper/apps` and `/etc/deployhelper`.
-Running it again upgrades in place. Because the panel is loopback-only, GitHub
-webhooks can't reach it yet.
+Running it again upgrades in place.
+
+**The password.** It is never written to the agent's settings file; the
+installer hands it to `deployhelperd passwd`, which stores only a bcrypt hash.
+Forgot it, or want to change it from the server? Run it there:
+
+```bash
+sudo deployhelperd passwd            # asks twice, nothing echoed
+echo 'new passphrase' | sudo deployhelperd passwd --stdin
+```
+
+Doing so signs every browser out. You can also change it from the console
+(sidebar, "Change password"). If no password exists yet and the panel is open to
+the network, the first-visit screen asks for a one-time setup code that the agent
+prints in its log and keeps in `<data>/setup-code`, so a stranger who finds the
+port first can't claim it. On loopback no code is needed.
+
+`DEPLOYHELPER_AUTH` picks the login: `password` (the default when there is no
+`DATABASE_URL`), `off` (no login; loopback only), or leave it unset with
+`DATABASE_URL` set for Postgres accounts.
+
+## Managing what is already on the server
+
+deployhelper doesn't only manage what it created. Four pages read the server as
+it is:
+
+- **Services** lists every systemd service (yours, deployhelper's and the
+  distro's) with its state and whether it starts at boot. Pick one to start,
+  stop, restart, reload, enable or disable it, read its unit file and follow its
+  live log. Tabs separate the services someone wrote by hand from the ones
+  packages ship. `ssh`, `dbus`, the network manager and the agent itself can't be
+  stopped, restarted or disabled from here, so you can't lock yourself out.
+- **Caddy** reads the real Caddyfile, hand-written sites included. Each site
+  shows its addresses and what it does (proxy, static files, redirect), and which
+  app it belongs to. Hand-written sites can be edited, removed or added, or you
+  can edit the whole file. Every change goes through the same safety net as
+  publishing: `caddy validate`, a backup (restorable from the Backups button), and
+  an automatic rollback if the reload fails. Sites deployhelper wrote for its own
+  apps are shown read-only; they're regenerated from each app's Publish settings.
+- **Databases** has a "Found on this server" panel: which of PostgreSQL,
+  MySQL/MariaDB, Redis and MongoDB are installed or running, their port and
+  whether they're open to the internet, and the SQLite files in your app folders
+  (only real SQLite files are listed, and their contents are never read).
+  PostgreSQL can then be managed in the console; the others link to their service.
+- **Apps folder:** the System page sets where new apps are checked out by default
+  (`/srv/deployhelper/apps` at install), and the New app form has a folder picker
+  to put one app anywhere. Apps keep the folder they were created with; deleting
+  an app only ever removes a folder deployhelper itself created.
+
+Changes to the Caddyfile and to services need root. On a server the agent is
+root; elsewhere the console asks for your sudo password for that one action.
 
 ## Releasing
 
@@ -232,10 +294,9 @@ webhooks can't reach it yet.
 deploys it to Cloudflare as `deployhelper-site` on `deployhelper.haneesh.site`
 (`site/wrangler.jsonc`). The installer, the release tarballs and the landing page
 are all served from that one site. `npm run release` builds the files without
-deploying. Login is switched off with `DEPLOYHELPER_AUTH=off`, which also makes
+deploying. Setting `DEPLOYHELPER_AUTH=off` switches the login off, which also makes
 the agent refuse a non-loopback address and reject requests whose Host isn't
-localhost (blocking DNS rebinding); remove it to use accounts again (needs
-`DATABASE_URL`).
+localhost (blocking DNS rebinding).
 
 ## Status
 

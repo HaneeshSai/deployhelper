@@ -5,6 +5,7 @@ import { fmtBytes } from '../format'
 import type { PgDatabase, PgRole, PgStatus } from '../types'
 import CopyField from '../components/CopyField'
 import SudoPrompt from '../components/SudoPrompt'
+import DiscoveredDatabases from '../components/DiscoveredDatabases'
 
 type Secret = { title: string; fields: { label: string; value: string }[] }
 
@@ -158,6 +159,8 @@ export default function Databases() {
           : 'Create databases and users, browse tables and run SQL — no separate client needed.'}
       </p>
       {error && <p className="error">{error}</p>}
+
+      <DiscoveredDatabases onManagePostgres={status.connected ? undefined : connect} />
 
       {!status.connected && (
         <div className="panel">

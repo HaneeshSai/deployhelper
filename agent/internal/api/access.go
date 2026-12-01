@@ -6,7 +6,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -22,20 +21,13 @@ func validBranch(b string) bool { return branchRe.MatchString(b) && !strings.Con
 // bash still expands $(...) and backticks.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// resolveWorkdir returns where an app's checkout lives: the managed
-// <apps>/<name>/repo folder unless a custom absolute path was asked for.
+// resolveWorkdir returns where an app's checkout lives: <apps folder>/<name>/repo
+// unless a custom absolute path was asked for.
 func (s *Server) resolveWorkdir(name, custom string) (string, error) {
 	if strings.TrimSpace(custom) == "" {
-		return s.Paths.RepoDir(name), nil
+		return s.repoDirFor(name), nil
 	}
-	p := filepath.Clean(custom)
-	switch {
-	case !filepath.IsAbs(p) || p == "/":
-		return "", errors.New("the folder must be an absolute path such as /srv/my-app")
-	case p == s.Paths.Data || strings.HasPrefix(p, s.Paths.Data+string(filepath.Separator)):
-		return "", errors.New("that folder is reserved for deployhelper's own data (keys and settings)")
-	}
-	return p, nil
+	return s.checkFolder(custom)
 }
 
 func (s *Server) gitEnv(a *db.App) []string {
@@ -46,11 +38,12 @@ func (s *Server) gitEnv(a *db.App) []string {
 
 func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"appsDir": s.Paths.Apps,
-		"dataDir": s.Paths.Data,
-		"root":    isRoot(),
-		"auth":    !s.Cfg.AuthDisabled,
-		"version": s.Cfg.Version,
+		"appsDir":  s.appsRoot(),
+		"dataDir":  s.Paths.Data,
+		"root":     isRoot(),
+		"auth":     !s.Cfg.AuthDisabled,
+		"authMode": s.authMode(),
+		"version":  s.Cfg.Version,
 	})
 }
 

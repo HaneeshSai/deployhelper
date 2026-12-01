@@ -24,13 +24,32 @@ import type {
   CheckResult,
   Tool,
   UpdateAppBody,
+  ServiceRow,
+  ServiceDetail,
+  CaddyScan,
+  CaddyBackup,
+  DbDiscovery,
+  DirListing,
+  AppsDir,
 } from './types'
 
 const SITE_URL = import.meta.env.VITE_SITE_URL ?? 'http://localhost:3000'
 
 export const LOGIN_URL = `${SITE_URL}/login`
 
+// How this server signs people in; set by App once /api/auth/status answers.
+// With the owner password the console shows its own sign-in screen; with
+// accounts it hands over to the site's login page.
+let authMode: 'none' | 'owner' | 'accounts' = 'accounts'
+export function setAuthMode(m: 'none' | 'owner' | 'accounts') {
+  authMode = m
+}
+
 function goToLogin(): never {
+  if (authMode === 'owner') {
+    window.dispatchEvent(new Event('dh:unauthorized'))
+    throw new ApiError('not signed in', 'unauthorized')
+  }
   window.location.assign(LOGIN_URL)
   throw new Error('not signed in')
 }
@@ -50,7 +69,8 @@ async function request<T>(path: string, opts?: RequestInit): Promise<T> {
     headers: { 'Content-Type': 'application/json' },
     ...opts,
   })
-  if (res.status === 401) goToLogin()
+  // A 401 from the sign-in endpoints themselves is a wrong password, not an expired session.
+  if (res.status === 401 && !path.startsWith('/api/auth/')) goToLogin()
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }))
     throw new ApiError(body.error || `request failed: ${res.status}`, body.code)
@@ -114,6 +134,71 @@ export const pg = {
     request<void>(tablePath(db, schema, table), { method: 'DELETE' }),
   query: (db: string, sql: string) =>
     request<PgResult[]>(`/api/pg/databases/${db}/query`, post({ sql })),
+}
+
+export type AuthStatus = {
+  mode: 'none' | 'owner' | 'accounts'
+  signedIn: boolean
+  configured?: boolean
+  needsSetupCode?: boolean
+}
+
+export const auth = {
+  status: async (): Promise<AuthStatus> => {
+    const res = await fetch('/api/auth/status')
+    if (!res.ok) throw new ApiError('could not reach the agent')
+    return res.json()
+  },
+  login: (password: string) => request<{ status: string }>('/api/auth/login', post({ password })),
+  setup: (password: string, code?: string) =>
+    request<{ status: string }>('/api/auth/setup', post({ password, code })),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<{ status: string }>('/api/auth/password', post({ currentPassword, newPassword })),
+}
+
+export const services = {
+  list: () => request<ServiceRow[]>('/api/services'),
+  get: (unit: string) => request<ServiceDetail>(`/api/services/${encodeURIComponent(unit)}`),
+  action: (unit: string, action: string, sudoPassword?: string) =>
+    request<ServiceDetail>(`/api/services/${encodeURIComponent(unit)}/${action}`, post(sudoPassword ? { sudoPassword } : undefined)),
+}
+
+type CaddyChange = { applied: { changed: boolean; backup?: string }; scan?: CaddyScan }
+export const caddy = {
+  scan: (sudoPassword?: string) => request<CaddyScan>('/api/caddy/scan', post(sudoPassword ? { sudoPassword } : undefined)),
+  addBlock: (text: string, sudoPassword?: string) =>
+    request<CaddyChange>('/api/caddy/blocks/add', post({ text, sudoPassword })),
+  editBlock: (original: string, text: string, sudoPassword?: string) =>
+    request<CaddyChange>('/api/caddy/blocks/edit', post({ original, text, sudoPassword })),
+  deleteBlock: (original: string, sudoPassword?: string) =>
+    request<CaddyChange>('/api/caddy/blocks/delete', post({ original, sudoPassword })),
+  saveFile: (base: string, text: string, sudoPassword?: string) =>
+    request<CaddyChange>('/api/caddy/file', post({ base, text, sudoPassword })),
+  validate: (text?: string, sudoPassword?: string) =>
+    request<{ valid: boolean; message?: string }>('/api/caddy/validate', post({ text, sudoPassword })),
+  reload: (sudoPassword?: string) => request<{ status: string }>('/api/caddy/reload', post(sudoPassword ? { sudoPassword } : undefined)),
+  backups: () => request<CaddyBackup[]>('/api/caddy/backups'),
+  restore: (name: string, sudoPassword?: string) => request<CaddyChange>('/api/caddy/restore', post({ name, sudoPassword })),
+}
+
+export const discovery = {
+  databases: (paths: string[] = []) => {
+    const q = new URLSearchParams()
+    paths.forEach((p) => q.append('path', p))
+    return request<DbDiscovery>(`/api/databases/discover${q.size ? `?${q}` : ''}`)
+  },
+}
+
+export const folders = {
+  list: (path?: string, hidden = false) => {
+    const q = new URLSearchParams()
+    if (path) q.set('path', path)
+    if (hidden) q.set('hidden', '1')
+    return request<DirListing>(`/api/fs/dirs?${q}`)
+  },
+  mkdir: (parent: string, name: string) => request<{ path: string }>('/api/fs/mkdir', post({ parent, name })),
+  getAppsDir: () => request<AppsDir>('/api/system/apps-dir'),
+  setAppsDir: (path: string) => request<AppsDir>('/api/system/apps-dir', { method: 'PUT', body: JSON.stringify({ path }) }),
 }
 
 export const api = {

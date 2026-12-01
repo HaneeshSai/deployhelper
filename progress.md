@@ -18,6 +18,15 @@ Latest release: `2026.09.24-1705`, live at https://deployhelper.haneesh.site.
 - Full-width layout, error boundary per page, lazy-loaded terminal.
 - Copy buttons work over plain HTTP (clipboard fallback, with visible "Copied" / "Press Ctrl+C" feedback).
 
+## Login and existing servers
+
+- Owner password login: one password, bcrypt-hashed in SQLite, no Postgres needed. Set it with `install.sh --password`, `deployhelperd passwd [--stdin]`, or on first visit; changeable from the console. Sign-in screen, change-password dialog, 30-day sessions that a password change ends.
+- First-visit setup on a network-reachable panel needs a one-time setup code (log + `<data>/setup-code`); loopback needs none.
+- Services page: every systemd service with state, boot state, unit file, details, start/stop/restart/reload/enable/disable and live log; guard rails for the console itself, ssh, dbus and networking.
+- Caddy page: parses the real Caddyfile (hand-written sites too), maps sites to apps, edits/adds/removes hand-written blocks or the whole file, with validate + backup + rollback, backups list and restore.
+- Databases discovery: PostgreSQL, MySQL/MariaDB, Redis and MongoDB detected (installed, running, port, public or local), plus SQLite files in app folders.
+- Apps folder: a changeable default apps folder (System page), a server folder picker with "create folder", and a Browse button on New app. Delete only removes folders deployhelper created.
+
 ## Distros and tools
 
 - Distro detection from `/etc/os-release` (Ubuntu, Debian, Fedora, Rocky/Alma, Arch) with a manual confirm.

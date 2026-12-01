@@ -53,4 +53,25 @@ printf '#!/bin/sh\necho called >> %s\n' "$d/calls" > "$d/fallocate"; chmod +x "$
 ( export PATH="$d:$PATH" SWAP=0 TEST=1 DEPLOYHELPER_TEST_SWAP=1 DEPLOYHELPER_MEMINFO="$d/m"; say() { :; }; warn() { :; }; eval "$(source_fn)"; ensure_swap ) >/dev/null 2>&1
 [ ! -s "$d/calls" ] && ok "--no-swap is respected" || fail "--no-swap ignored"
 
+# The console password reaches the agent on stdin only: never on a command line, never in the env file.
+d="$(mktemp -d)"
+cat > "$d/deployhelperd" <<'FAKE'
+#!/bin/sh
+echo "args: $*" > "$FAKE_OUT.args"
+cat > "$FAKE_OUT.stdin"
+FAKE
+chmod +x "$d/deployhelperd"
+(
+  export FAKE_OUT="$d/out"
+  BIN="$d/deployhelperd" DATA_DIR="$d/data" APPS_DIR="$d/apps" PASSWORD='s3cret pass phrase' TEST=0
+  say() { :; }; die() { echo "die: $*" >&2; exit 1; }
+  eval "$(sed -n '/^apply_password() {/,/^}/p' scripts/install.sh)"
+  apply_password
+  [ -z "$PASSWORD" ] || exit 3
+) >/dev/null 2>&1
+rc=$?
+[ "$rc" -eq 0 ] && [ "$(cat "$d/out.stdin" 2>/dev/null)" = "s3cret pass phrase" ] && ok "the password is handed to the agent on stdin" || fail "password handoff (rc=$rc, stdin=$(cat "$d/out.stdin" 2>/dev/null))"
+grep -q "s3cret" "$d/out.args" && fail "the password appeared on the agent's command line" || ok "the password is not on any command line"
+grep -qE '^(\s*)set_env DEPLOYHELPER_PASSWORD|DEPLOYHELPER_PASSWORD=\$PASSWORD' scripts/install.sh && fail "the installer writes the password into the env file" || ok "the password is never written to the agent's env file"
+
 [ "$FAILS" -eq 0 ] && echo "all installer checks passed" || { echo "$FAILS check(s) failed"; exit 1; }
