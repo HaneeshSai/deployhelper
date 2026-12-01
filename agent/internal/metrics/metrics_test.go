@@ -134,6 +134,7 @@ func TestUnitReader(t *testing.T) {
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 
 	r := NewUnitReader()
+	r.minWindow = 0
 	a := r.Read(context.Background(), "deployhelper-shop.service")
 	if a.State != "active" || a.SubState != "running" || a.MemBytes != 52428800 || a.Restarts != 2 || a.CPU != 0 {
 		t.Errorf("first reading: %+v", a)

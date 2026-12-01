@@ -4,11 +4,13 @@
 #   curl -fsSL https://deployhelper.haneesh.site/install.sh | sudo bash
 #
 # Options (add after `bash -s --`):
-#   --tools=git,caddy,node,postgres   what to install besides the agent (default: all four; "none" skips)
+#   --tools=git,caddy,node,postgres   what to install besides the agent (default: all four on a
+#                                     first install, nothing on an upgrade; "none" skips)
 #   --password[=PASSWORD]             set the console's owner password now (asks for it if you give no value)
 #   --domain=NAME                     put the console on its own HTTPS address, e.g. devops.example.com
 #                                     (asked for in a terminal if you leave it out; --no-domain skips the question)
 #   --public                          listen on every network interface (needs a password; see below)
+#   --no-public                       on an upgrade: go back to 127.0.0.1 only
 #   --no-swap                         don't add a swap file on small servers
 #   --uninstall                       remove the agent, keep your data and apps
 #
@@ -30,8 +32,9 @@ set -euo pipefail
 BASE_URL="${DEPLOYHELPER_BASE_URL:-https://deployhelper.haneesh.site}"
 PREFIX="${DEPLOYHELPER_PREFIX:-}" # tests install under a scratch directory instead of /
 TEST="${DEPLOYHELPER_TEST:-0}"     # tests skip root, systemd and package installs
-TOOLS="git,caddy,node,postgres"
+TOOLS=""
 PUBLIC=0
+NO_PUBLIC=0
 SWAP=1
 UNINSTALL=0
 ASK_PASSWORD=0
@@ -39,7 +42,7 @@ PASSWORD="${DEPLOYHELPER_PASSWORD:-}"
 DOMAIN="${DEPLOYHELPER_DOMAIN:-}"
 NO_DOMAIN=0
 
-usage() { sed -n '2,31p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,33p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; }
 say()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -48,6 +51,7 @@ for arg in "$@"; do
   case "$arg" in
     --tools=*)   TOOLS="${arg#--tools=}" ;;
     --public)    PUBLIC=1 ;;
+    --no-public) NO_PUBLIC=1 ;;
     --password)  ASK_PASSWORD=1 ;;
     --password=*) PASSWORD="${arg#--password=}" ;;
     --domain=*)  DOMAIN="${arg#--domain=}" ;;
@@ -72,6 +76,16 @@ PORT=8099
 if [ "$TEST" != 1 ]; then
   [ "$(id -u)" -eq 0 ] || die "run this as root: curl -fsSL $BASE_URL/install.sh | sudo bash"
   command -v systemctl >/dev/null 2>&1 || die "systemd is required (this server doesn't seem to use it)"
+fi
+
+# An agent that is already here is being upgraded.
+UPGRADE=0
+if [ -x "$BIN" ] && [ -f "$UNIT" ]; then UPGRADE=1; fi
+# Keep a password-protected public console public: webhooks may be pointed straight at
+# its port. One that was open with no login is closed, as before.
+if [ "$UPGRADE" = 1 ] && [ "$NO_PUBLIC" != 1 ] && grep -qs '^DEPLOYHELPER_AUTH=password$' "$ENV_FILE" \
+   && grep -qs '^DEPLOYHELPER_ADDR=0\.0\.0\.0:' "$ENV_FILE"; then
+  PUBLIC=1
 fi
 
 # A frontend build can need close to a gigabyte, so on a small server with no
@@ -219,7 +233,7 @@ wait_for_dns() {
 # and shows the DNS record to add.
 plan_domain() {
   if [ "$NO_DOMAIN" = 1 ]; then DOMAIN=""; return 0; fi
-  if [ -z "$DOMAIN" ] && [ "$TEST" != 1 ]; then ask_domain; fi
+  if [ -z "$DOMAIN" ] && [ "$TEST" != 1 ] && [ "$UPGRADE" != 1 ]; then ask_domain; fi
   [ -n "$DOMAIN" ] || return 0
   DOMAIN="$(printf '%s' "$DOMAIN" | tr 'A-Z' 'a-z')"
   valid_domain "$DOMAIN" || die "'$DOMAIN' isn't a valid domain name (use something like devops.example.com)"
@@ -235,13 +249,30 @@ plan_domain() {
 
 SERVER_IP=""
 DNS_NOTE=""
+# Checked before anything is stopped or replaced, so a refused password can't leave
+# an existing agent switched off halfway through an upgrade.
+if [ -n "$PASSWORD" ] && { [ "${#PASSWORD}" -lt 12 ] || [ "${#PASSWORD}" -gt 72 ]; }; then
+  die "the password must be 12 to 72 characters (nothing was changed)"
+fi
 plan_domain
 
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 for c in curl tar gzip; do command -v "$c" >/dev/null 2>&1 || die "$c is required but not installed"; done
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+NEED_RESTORE=0
+finish() {
+  if [ "$NEED_RESTORE" = 1 ]; then
+    NEED_RESTORE=0
+    if restore_previous; then
+      warn "the upgrade didn't finish, so the previous version was put back and started"
+    else
+      warn "the upgrade didn't finish and the previous version couldn't be put back; run the installer again"
+    fi
+  fi
+  rm -rf "$TMP"
+}
+trap finish EXIT
 fetch() { curl -fsSL --retry 3 --connect-timeout 15 "$1" -o "$2" || die "could not download $1"; }
 
 say "downloading deployhelper for linux/$ARCH"
@@ -257,7 +288,57 @@ tar -xzf "$TMP/$PKG" -C "$TMP/x"
 [ -x "$TMP/x/deployhelperd" ] && [ -d "$TMP/x/web" ] || die "the download doesn't contain what was expected"
 VERSION="$(cat "$TMP/x/VERSION" 2>/dev/null || echo unknown)"
 
+write_unit() {
+install -d -m 755 "$(dirname "$UNIT")"
+cat > "$UNIT" <<UNITFILE
+[Unit]
+Description=deployhelper control-plane agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=$ENV_FILE
+ExecStart=$BIN
+Restart=on-failure
+RestartSec=3
+# If the server runs out of memory, stop a build before the agent. (Builds set
+# their own score back up, so they are not protected by this.)
+OOMScoreAdjust=-500
+OOMPolicy=continue
+# Restarting the agent must not stop what was started through it: a process manager
+# such as pm2 launched from a build or from the terminal lives in the agent's group.
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target
+UNITFILE
+}
+
+# An upgrade keeps the version it replaces until the new one has answered.
+PREV=""
+save_previous() {
+  PREV="$TMP/previous"
+  mkdir -p "$PREV"
+  cp -p "$BIN" "$PREV/deployhelperd"
+  if [ -f "$ENV_FILE" ]; then cp -p "$ENV_FILE" "$PREV/agent.env"; fi
+  if [ -d "$WEB_DIR" ]; then cp -Rp "$WEB_DIR" "$PREV/web"; fi
+}
+restore_previous() {
+  [ -n "$PREV" ] && [ -f "$PREV/deployhelperd" ] || return 1
+  sysctl_do stop deployhelper-agent 2>/dev/null || true
+  install -m 755 "$PREV/deployhelperd" "$BIN"
+  if [ -f "$PREV/agent.env" ]; then cp -p "$PREV/agent.env" "$ENV_FILE"; fi
+  if [ -d "$PREV/web" ]; then rm -rf "$WEB_DIR"; cp -Rp "$PREV/web" "$WEB_DIR"; fi
+  sysctl_do start deployhelper-agent
+}
+
 say "installing version $VERSION"
+# The unit is written before the old agent stops: an older unit would stop everything
+# running under the agent with it, such as a backend started from its terminal.
+write_unit
+sysctl_do daemon-reload
+if [ "$UPGRADE" = 1 ]; then save_previous; NEED_RESTORE=1; fi
 sysctl_do stop deployhelper-agent 2>/dev/null || true # an upgrade replaces a running agent
 install -d -m 755 "$(dirname "$BIN")"
 install -m 755 "$TMP/x/deployhelperd" "$BIN"
@@ -271,6 +352,8 @@ install -d -m 755 "$APPS_DIR" "$ETC_DIR"
 # you add to this file is left alone.
 set_env()   { local k="$1" v="$2"; touch "$ENV_FILE"; chmod 600 "$ENV_FILE"
               if grep -q "^$k=" "$ENV_FILE"; then sed -i "s|^$k=.*|$k=$v|" "$ENV_FILE"; else echo "$k=$v" >> "$ENV_FILE"; fi; }
+# set_default keeps a value you chose; set_env always writes.
+set_default() { grep -q "^$1=" "$ENV_FILE" 2>/dev/null || set_env "$1" "$2"; }
 unset_env() { [ -f "$ENV_FILE" ] && sed -i "/^$1=/d" "$ENV_FILE" || true; }
 
 # The login is the owner password (see deployhelperd passwd). It is never put in
@@ -278,9 +361,9 @@ unset_env() { [ -f "$ENV_FILE" ] && sed -i "/^$1=/d" "$ENV_FILE" || true; }
 set_env DEPLOYHELPER_AUTH password
 unset_env DEPLOYHELPER_PASSWORD
 set_env DEPLOYHELPER_DATA_DIR "$DATA_DIR"
-set_env DEPLOYHELPER_APPS_DIR "$APPS_DIR"
+set_default DEPLOYHELPER_APPS_DIR "$APPS_DIR"
 set_env DEPLOYHELPER_WEB_DIR "$WEB_DIR"
-set_env DEPLOYHELPER_CADDYFILE "$PREFIX/etc/caddy/Caddyfile"
+set_default DEPLOYHELPER_CADDYFILE "$PREFIX/etc/caddy/Caddyfile"
 unset_env DEPLOYHELPER_ALLOW_PUBLIC_NOAUTH
 if [ "$PUBLIC" = 1 ]; then
   set_env DEPLOYHELPER_ADDR "0.0.0.0:$PORT"
@@ -294,9 +377,9 @@ ask_password() {
   [ -r /dev/tty ] || die "--password needs a terminal to ask on; give it as --password=VALUE or set DEPLOYHELPER_PASSWORD"
   local a b
   while :; do
-    printf 'Choose the console password (8-72 characters): ' >/dev/tty; IFS= read -rs a </dev/tty; printf '\n' >/dev/tty
+    printf 'Choose the console password (12-72 characters): ' >/dev/tty; IFS= read -rs a </dev/tty; printf '\n' >/dev/tty
     printf 'Repeat it: ' >/dev/tty;                                     IFS= read -rs b </dev/tty; printf '\n' >/dev/tty
-    if [ "${#a}" -lt 8 ] || [ "${#a}" -gt 72 ]; then warn "use between 8 and 72 characters"; continue; fi
+    if [ "${#a}" -lt 12 ] || [ "${#a}" -gt 72 ]; then warn "use between 12 and 72 characters"; continue; fi
     [ "$a" = "$b" ] && break
     warn "the two passwords differ, try again"
   done
@@ -308,13 +391,18 @@ apply_password() {
   [ -n "$PASSWORD" ] || return 0
   say "setting the console password"
   printf '%s\n' "$PASSWORD" | DEPLOYHELPER_DATA_DIR="$DATA_DIR" DEPLOYHELPER_APPS_DIR="$APPS_DIR" "$BIN" passwd --stdin \
-    || die "could not set the password (it must be 8 to 72 characters)"
+    || die "could not set the password (it must be 12 to 72 characters)"
   PASSWORD=""
 }
 [ "$ASK_PASSWORD" = 1 ] && [ -z "$PASSWORD" ] && ask_password
 if [ "$TEST" != 1 ]; then apply_password; fi
 
-ensure_swap
+# An upgrade changes deployhelper only. Packages and swap belong to the first install:
+# running the package manager again can upgrade libraries and restart services.
+if [ "$UPGRADE" != 1 ]; then
+  TOOLS="${TOOLS:-git,caddy,node,postgres}"
+  ensure_swap
+fi
 
 if [ "$TEST" != 1 ] && [ -n "$TOOLS" ] && [ "$TOOLS" != none ]; then
   say "setting up the basics: $TOOLS"
@@ -344,28 +432,8 @@ if [ -n "$DOMAIN" ] && [ "$TEST" != 1 ]; then
   fi
 fi
 
-install -d -m 755 "$(dirname "$UNIT")"
-cat > "$UNIT" <<UNITFILE
-[Unit]
-Description=deployhelper control-plane agent
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-EnvironmentFile=$ENV_FILE
-ExecStart=$BIN
-Restart=on-failure
-RestartSec=3
-# If the server runs out of memory, stop a build before the agent. (Builds set
-# their own score back up, so they are not protected by this.)
-OOMScoreAdjust=-500
-
-[Install]
-WantedBy=multi-user.target
-UNITFILE
-
 if [ "$TEST" = 1 ]; then
+  NEED_RESTORE=0
   say "test mode: files are under ${PREFIX:-/}; skipped systemd, packages and the health check"
   exit 0
 fi
@@ -373,7 +441,7 @@ fi
 say "starting the agent"
 systemctl daemon-reload
 systemctl enable deployhelper-agent >/dev/null 2>&1
-systemctl restart deployhelper-agent
+systemctl restart deployhelper-agent || true # the check below reports and recovers
 
 READY=0
 # /api/auth/status answers without a sign-in. (Any other API path answers 401 now
@@ -386,6 +454,7 @@ if [ "$READY" != 1 ]; then
   journalctl -u deployhelper-agent -n 25 --no-pager >&2 || true
   die "the agent didn't come up; the log above says why"
 fi
+NEED_RESTORE=0
 
 IP="${SERVER_IP:-$(server_ip)}"
 IP="${IP:-YOUR_SERVER_IP}"

@@ -17,7 +17,7 @@ export default function SignIn({ status, onDone }: { status: AuthStatus; onDone:
     e.preventDefault()
     setError('')
     if (first) {
-      if (password.length < 8) return setError('Use at least 8 characters.')
+      if (password.length < 12) return setError('Use at least 12 characters.')
       if (password !== again) return setError('The two passwords differ.')
     }
     setBusy(true)

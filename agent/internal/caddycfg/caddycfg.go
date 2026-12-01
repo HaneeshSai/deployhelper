@@ -34,6 +34,10 @@ const (
 
 // Site is one Caddy site block, for one app.
 type Site struct {
+	// HideSecrets keeps .git and .env files from being served. It is set for a site
+	// served straight from its checkout; every other site's block is unchanged.
+	HideSecrets bool
+
 	App       string   // the app's name, written as a comment
 	Domains   []string // every host name, including www. twins
 	Mode      string
@@ -107,7 +111,11 @@ func (s Site) block() string {
 		if s.SPA {
 			fmt.Fprintf(&b, "%stry_files {path} /index.html\n", indent)
 		}
-		fmt.Fprintf(&b, "%sfile_server\n", indent)
+		if s.HideSecrets {
+			fmt.Fprintf(&b, "%sfile_server {\n%s    hide .git .env .env.*\n%s}\n", indent, indent, indent)
+		} else {
+			fmt.Fprintf(&b, "%sfile_server\n", indent)
+		}
 	}
 	switch s.Mode {
 	case ModeProxy:

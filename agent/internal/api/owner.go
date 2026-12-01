@@ -52,15 +52,24 @@ func (s *Server) localSetupAllowed(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// tooManyFailures reports whether password guessing has been going on: too
-// many wrong passwords from this address, or from everywhere. A signed-in
-// browser isn't affected, so the owner can't be locked out of a live session.
+// guessesUnderAttack is how many wrong passwords one address gets per window once
+// many addresses together have been guessing.
+const guessesUnderAttack = 2
+
+// tooManyFailures reports whether password guessing has been going on from this
+// address. Guessing from many addresses at once lowers what each of them gets, but
+// never blocks an address that hasn't failed: otherwise anyone on the internet
+// could keep the owner out just by sending wrong passwords.
 func (s *Server) tooManyFailures(r *http.Request) bool {
-	return s.failIP.exhausted(clientIP(r)) || s.failAll.exhausted("all")
+	key := rateKey(r)
+	if s.failIP.exhausted(key) {
+		return true
+	}
+	return s.failAll.exhausted("all") && s.failIP.used(key) >= guessesUnderAttack
 }
 
 func (s *Server) noteFailure(r *http.Request) {
-	s.failIP.allow(clientIP(r))
+	s.failIP.allow(rateKey(r))
 	s.failAll.allow("all")
 }
 
@@ -99,6 +108,7 @@ type passwordReq struct {
 
 func readPasswordReq(w http.ResponseWriter, r *http.Request) (passwordReq, bool) {
 	var req passwordReq
+	defer limitBodyTime(w, 15*time.Second)()
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, errors.New("invalid request body"))
 		return req, false
@@ -132,7 +142,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOwnerLogin(w http.ResponseWriter, r *http.Request) {
-	if !s.limiter.allow(clientIP(r)) {
+	if !s.limiter.allow(rateKey(r)) {
 		writeErr(w, http.StatusTooManyRequests, errors.New("too many attempts, try again in a minute"))
 		return
 	}
@@ -179,7 +189,7 @@ func (s *Server) handleOwnerSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, errors.New("this server doesn't use an owner password"))
 		return
 	}
-	if !s.limiter.allow(clientIP(r)) {
+	if !s.limiter.allow(rateKey(r)) {
 		writeErr(w, http.StatusTooManyRequests, errors.New("too many attempts, try again in a minute"))
 		return
 	}
@@ -229,7 +239,7 @@ func (s *Server) handleOwnerPassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, errors.New("this server doesn't use an owner password"))
 		return
 	}
-	if !s.limiter.allow(clientIP(r)) {
+	if !s.limiter.allow(rateKey(r)) {
 		writeErr(w, http.StatusTooManyRequests, errors.New("too many attempts, try again in a minute"))
 		return
 	}

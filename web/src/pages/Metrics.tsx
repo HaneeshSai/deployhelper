@@ -110,8 +110,8 @@ export default function Metrics() {
               <th>App</th>
               <th>Status</th>
               <th>Memory</th>
-              <th>CPU</th>
-              <th>Restarts</th>
+              <th title="100% is one full core, so a busy app can go above it">CPU (of one core)</th>
+              <th title="Automatic restarts by systemd">Restarts</th>
               <th>Since</th>
             </tr>
           </thead>

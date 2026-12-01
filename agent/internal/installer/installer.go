@@ -306,12 +306,13 @@ case "$(uname -m)" in
   armv6l|armv7l) GOARCH=armv6l ;;
   *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
 esac
+GO_TGZ="$(mktemp)"
 GO_VERSION="$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -n1)"
 echo "installing ${GO_VERSION} (${GOARCH})"
-curl -fsSL "https://go.dev/dl/${GO_VERSION}.linux-${GOARCH}.tar.gz" -o /tmp/go.tar.gz
+curl -fsSL "https://go.dev/dl/${GO_VERSION}.linux-${GOARCH}.tar.gz" -o "$GO_TGZ"
 rm -rf /usr/local/go
-tar -C /usr/local -xzf /tmp/go.tar.gz
-rm -f /tmp/go.tar.gz
+tar -C /usr/local -xzf "$GO_TGZ"
+rm -f "$GO_TGZ"
 ln -sf /usr/local/go/bin/go /usr/local/bin/go
 ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
 go version

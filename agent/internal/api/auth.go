@@ -107,15 +107,17 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 	})
 }
 
-// withHeaders adds the response headers that keep the console from being framed
+// WithHeaders adds the response headers that keep the console from being framed
 // by another site (it has a root terminal), from having its files sniffed, and
-// from leaking its address in a Referer. API answers aren't cached.
-func (s *Server) withHeaders(next http.Handler) http.Handler {
+// from leaking its address in a Referer. API answers aren't cached. It wraps the
+// console's own pages as well as the API: framing happens to the page.
+func WithHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy", contentSecurityPolicy)
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			h.Set("Cache-Control", "no-store")
 		}
@@ -127,6 +129,14 @@ func (s *Server) withHeaders(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+// The console loads only its own scripts. Inline styles are used by React and the
+// terminal, and the fonts come from Google Fonts. connect-src names ws: and wss:
+// because some browsers don't count a WebSocket to the same host as 'self'.
+const contentSecurityPolicy = "default-src 'self'; script-src 'self'; " +
+	"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; " +
+	"img-src 'self' data: blob:; connect-src 'self' ws: wss:; " +
+	"object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 func isPublicPath(p string) bool {
 	switch p {
@@ -299,6 +309,19 @@ func (l *rateLimiter) allow(key string) bool {
 	return w.n <= l.limit
 }
 
+// used is how many hits key has in the current window.
+func (l *rateLimiter) used(key string) int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if w := l.hits[key]; w != nil && time.Now().Before(w.reset) {
+		return w.n
+	}
+	return 0
+}
+
 // exhausted reports whether key has already used up its allowance in the
 // current window, without counting another hit.
 func (l *rateLimiter) exhausted(key string) bool {
@@ -309,6 +332,25 @@ func (l *rateLimiter) exhausted(key string) bool {
 	defer l.mu.Unlock()
 	w := l.hits[key]
 	return w != nil && time.Now().Before(w.reset) && w.n >= l.limit
+}
+
+// rateKey is clientIP for rate limits. One IPv6 customer usually holds a whole /64,
+// so counting single IPv6 addresses would let them start over as often as they like.
+func rateKey(r *http.Request) string {
+	host := clientIP(r)
+	ip := net.ParseIP(host)
+	if ip == nil || ip.To4() != nil {
+		return host
+	}
+	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}
+
+// limitBodyTime bounds how long a client may take to send its request body, and
+// returns a function that lifts the limit again once the body has been read.
+func limitBodyTime(w http.ResponseWriter, d time.Duration) func() {
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(d)) // not supported by test recorders; fine
+	return func() { _ = rc.SetReadDeadline(time.Time{}) }
 }
 
 // clientIP is who is really on the other end, for rate limits and logs. Behind
@@ -370,7 +412,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, errNoAccounts)
 		return
 	}
-	if !s.limiter.allow(clientIP(r)) {
+	if !s.limiter.allow(rateKey(r)) {
 		writeErr(w, http.StatusTooManyRequests, errors.New("too many attempts, try again in a minute"))
 		return
 	}
@@ -424,7 +466,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, errNoAccounts)
 		return
 	}
-	if !s.limiter.allow(clientIP(r)) {
+	if !s.limiter.allow(rateKey(r)) {
 		writeErr(w, http.StatusTooManyRequests, errors.New("too many attempts, try again in a minute"))
 		return
 	}

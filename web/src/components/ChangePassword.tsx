@@ -12,7 +12,7 @@ export default function ChangePassword({ onClose }: { onClose: () => void }) {
   async function submit(e: React.FormEvent) {
     e.preventDefault()
     setError('')
-    if (next.length < 8) return setError('Use at least 8 characters.')
+    if (next.length < 12) return setError('Use at least 12 characters.')
     if (next !== again) return setError('The two new passwords differ.')
     setBusy(true)
     try {

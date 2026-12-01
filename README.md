@@ -220,6 +220,12 @@ saying so, and nothing is replaced, upgraded or deleted. Caddy is also skipped w
 another web server (nginx, Apache, a container) holds ports 80/443. Use
 `--tools=none` if you want no package installed at all.
 
+**Upgrading** is the same command. It replaces the agent and console and restarts only
+the `deployhelper-agent` service: no packages, no swap, no change to your apps, services,
+databases or Caddyfile, and whatever was started from the console keeps running. If the
+new version doesn't come up, the previous one is put back. A public console stays public
+(`--no-public` closes it).
+
 ### Giving the console its own domain
 
 ```bash
@@ -334,8 +340,9 @@ it is:
   tracks with GitHub's version, so hand edits on the server are overwritten, but it
   never deletes untracked files (`.env`, `node_modules`, uploads) and never runs
   `git clean`. The checkout keeps its own git remote, so a private repo that works
-  today keeps working; files a deploy creates as root are handed back to the folder's
-  owner, so your own `git pull` and builds still work. Pushes can deploy it
+  today keeps working. The deploy runs as the folder's owner, not as root, so your own
+  `git pull` and builds still work, and nothing in that folder can run commands as
+  root. Pushes can deploy it
   automatically through the app's webhook. Below the found sites are the apps
   deployhelper deploys.
 - **Databases** has a "Found on this server" panel: which of PostgreSQL,

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -75,6 +76,17 @@ func (r *Runner) RunScript(ctx context.Context, jobID, script, workdir string, e
 // root the script runs as root through sudo. The password is only ever written
 // to sudo's stdin.
 func (r *Runner) RunScriptSudo(ctx context.Context, jobID, script, workdir string, extraEnv []string, sudoPassword string) Result {
+	return r.run(ctx, jobID, script, workdir, append(BaseEnv(), extraEnv...), sudoPassword, nil)
+}
+
+// RunScriptAs runs the script as another OS user, with exactly the environment
+// given: nothing is inherited from the agent, whose own environment can hold
+// secrets. Only a root agent can do this.
+func (r *Runner) RunScriptAs(ctx context.Context, jobID, script, workdir string, env []string, cred *syscall.Credential) Result {
+	return r.run(ctx, jobID, script, workdir, env, "", cred)
+}
+
+func (r *Runner) run(ctx context.Context, jobID, script, workdir string, env []string, sudoPassword string, cred *syscall.Credential) Result {
 	logPath := filepath.Join(r.LogDir, fmt.Sprintf("%s.log", jobID))
 
 	logFile, err := os.Create(logPath)
@@ -84,7 +96,10 @@ func (r *Runner) RunScriptSudo(ctx context.Context, jobID, script, workdir strin
 	defer logFile.Close()
 
 	cmd := exec.CommandContext(ctx, "bash", "-c", script)
-	cmd.Env = append(BaseEnv(), extraEnv...)
+	cmd.Env = env
+	if cred != nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: cred}
+	}
 	if sudoPassword != "" && !privileged.IsRoot() {
 		sudoCmd, err := privileged.Command(ctx, privileged.Options{Password: sudoPassword}, nil, "bash", "-c", script)
 		if err != nil {

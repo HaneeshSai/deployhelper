@@ -107,15 +107,16 @@ func TestAdoptedDeployScriptHandlesOwnershipRemoteAndGitSafety(t *testing.T) {
 	}
 	script := deployScript(a)
 	for _, want := range []string{
-		// git refuses a root deploy in another user's checkout unless this folder is named safe
-		"-c safe.directory='/home/ubuntu/shop-web' fetch origin 'main'",
-		// files the deploy creates as root go back to the owner, even when the deploy fails
-		"trap 'chown -R --from=0:0 1000:1000 '/home/ubuntu/shop-web' 2>/dev/null || true' EXIT",
+		"fetch origin 'main'",
 		"/home/ubuntu/shop-web/dist/index.html",
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("script is missing %q:\n%s", want, script)
 		}
+	}
+	// It runs as the owner, with git's ownership check left on and nothing to chown.
+	if strings.Contains(script, "safe.directory") || strings.Contains(script, "chown") {
+		t.Errorf("git's ownership check must stay on:\n%s", script)
 	}
 	if strings.Contains(script, "remote set-url") {
 		t.Errorf("an adopted checkout keeps its own remote:\n%s", script)
@@ -129,11 +130,6 @@ func TestAdoptedDeployScriptHandlesOwnershipRemoteAndGitSafety(t *testing.T) {
 	a.Adoption.KeepRemote = false
 	if !strings.Contains(deployScript(a), "remote set-url") {
 		t.Error("with deployhelper's own access method the remote must be set")
-	}
-	// A folder that root already owns needs no ownership fix-up.
-	a.Adoption.OwnerUID = 0
-	if strings.Contains(deployScript(a), "chown") {
-		t.Error("no chown for a root-owned folder")
 	}
 	// An ordinary app is unaffected.
 	plain := &db.App{Name: "x", Workdir: "/srv/x", RepoURL: "https://github.com/a/b", Branch: "main", AccessMethod: "none"}

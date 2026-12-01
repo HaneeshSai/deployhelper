@@ -221,13 +221,18 @@ func EnsureAskPass(p layout.Paths) error {
 
 // Env returns the environment variables git needs to authenticate for an app.
 func Env(p layout.Paths, appID string, method Method, tokenUser, token string) []string {
-	env := []string{"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=" + p.AskPass()}
+	return EnvWith(p.AskPass(), p.KnownHosts(), p.KeyPath(appID), method, tokenUser, token)
+}
+
+// EnvWith is Env with the helper files in places of the caller's choosing.
+func EnvWith(askPass, knownHosts, keyPath string, method Method, tokenUser, token string) []string {
+	env := []string{"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=" + askPass}
 	// -F /dev/null ignores ~/.ssh/config and /etc/ssh/ssh_config so a deploy behaves the
 	// same on every server (no reused ControlMaster connections, agents or proxies).
-	sshBase := "ssh -F /dev/null -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=" + shQuote(p.KnownHosts())
+	sshBase := "ssh -F /dev/null -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=" + shQuote(knownHosts)
 	switch method {
 	case SSH:
-		env = append(env, "GIT_SSH_COMMAND="+sshBase+" -o IdentitiesOnly=yes -i "+shQuote(p.KeyPath(appID)))
+		env = append(env, "GIT_SSH_COMMAND="+sshBase+" -o IdentitiesOnly=yes -i "+shQuote(keyPath))
 	case Token:
 		env = append(env,
 			"GIT_SSH_COMMAND="+sshBase,

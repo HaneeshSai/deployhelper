@@ -147,6 +147,7 @@ func siteFor(a *db.App, byID map[string]db.App) (caddycfg.Site, error) {
 		cs.Port = a.Port
 	case caddycfg.ModeStatic, caddycfg.ModeCombined:
 		cs.Root = filepath.Join(a.Workdir, c.StaticDir)
+		cs.HideSecrets = cs.Root == filepath.Clean(a.Workdir)
 		if c.Mode == caddycfg.ModeCombined {
 			cs.APIPrefix, cs.APIPort = c.APIPrefix, c.APIPort
 			if c.APIApp != "" {

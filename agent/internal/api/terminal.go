@@ -58,6 +58,7 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	defer s.closeWhenSignedOut(r, conn)()
 
 	home, err := os.UserHomeDir()
 	if err != nil {

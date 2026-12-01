@@ -102,6 +102,7 @@ func (s *Server) handleLogStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	defer s.closeWhenSignedOut(r, conn)()
 
 	send := func(stream, text string) error {
 		return conn.WriteJSON(wsstream.Line{Stream: stream, Text: text})

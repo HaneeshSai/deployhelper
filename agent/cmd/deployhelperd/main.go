@@ -184,7 +184,7 @@ func main() {
 	mux.Handle("/webhooks/", server.Handler)
 	mux.Handle("/ws", server.Handler)
 	if info, err := os.Stat(staticDir); err == nil && info.IsDir() {
-		mux.Handle("/", spaHandler(staticDir))
+		mux.Handle("/", api.WithHeaders(spaHandler(staticDir)))
 		log.Printf("serving UI from %s", staticDir)
 	} else {
 		log.Printf("no built UI found at %s (run the Vite dev server separately during development)", staticDir)

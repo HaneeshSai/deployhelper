@@ -20,7 +20,8 @@ import (
 )
 
 const (
-	MinPassword = 8
+	// Only for passwords chosen from now on; a shorter one set earlier still signs in.
+	MinPassword = 12
 	// bcrypt only reads the first 72 bytes, so longer ones are refused rather
 	// than silently truncated.
 	MaxPassword = 72

@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -96,7 +97,7 @@ func New(database *db.DB, auth *authdb.Store, hub *wsstream.Hub, r *runner.Runne
 		Units:       metrics.NewUnitReader(),
 	}
 	s.routes()
-	s.Handler = s.withHeaders(s.withCORS(s.withAuth(s.Mux)))
+	s.Handler = WithHeaders(s.withCORS(s.withAuth(s.Mux)))
 	if cfg.AuthDisabled && !cfg.AllowPublicNoAuth {
 		s.Handler = s.withLoopbackHost(s.Handler)
 	}
@@ -672,19 +673,8 @@ func deployScript(a *db.App) string {
 		b.WriteString(`command -v ssh >/dev/null 2>&1 || { echo "the ssh client isn't installed; install git from the System page (it adds ssh) and deploy again" >&2; exit 1; }` + "\n")
 	}
 	git := "git " + gitauth.NoCredentialHelper
-	if a.Adoption != nil {
-		// The checkout belongs to another user and the agent runs as root, which git
-		// refuses ("dubious ownership") unless told this folder is expected.
-		git += " -c safe.directory=" + shellQuote(a.Workdir)
-	}
 	fmt.Fprintf(&b, "mkdir -p %s\n", shellQuote(a.Workdir))
 	fmt.Fprintf(&b, "cd %s\n", shellQuote(a.Workdir))
-	if ad := a.Adoption; ad != nil && ad.OwnerUID != 0 {
-		// Whatever this deploy creates as root (fetched git objects, node_modules, the
-		// build) goes back to the folder's owner, on success or failure, so their own
-		// git pull and builds keep working. Only root-owned files are touched.
-		fmt.Fprintf(&b, "trap 'chown -R --from=0:0 %d:%d %s 2>/dev/null || true' EXIT\n", ad.OwnerUID, ad.OwnerGID, shellQuote(a.Workdir))
-	}
 	// One command per line: under `set -e`, a failure in the middle of an
 	// `a && b && c` chain does not stop the script, which would let a failed
 	// fetch fall through to building and restarting stale code.
@@ -708,7 +698,9 @@ func deployScript(a *db.App) string {
 		fmt.Fprintf(&b, "if [ -f %s ]; then echo \"==> %s is in place\"; else echo \"warning: %s is missing after the build, so the site may be showing an error\" >&2; fi\n",
 			shellQuote(filepath.Join(ad.BuildDir, "index.html")), shellEcho(filepath.Join(ad.BuildDir, "index.html")), shellEcho(filepath.Join(ad.BuildDir, "index.html")))
 	}
-	if a.StartCmd != "" && a.Runtime != "static" {
+	// An adopted app deploys as the folder's owner, who may not restart services;
+	// runDeployScript does that afterwards.
+	if a.StartCmd != "" && a.Runtime != "static" && a.Adoption == nil {
 		fmt.Fprintf(&b, "systemctl restart %s || true\n", sysunit.UnitName(a.Name))
 	}
 	return b.String()
@@ -753,7 +745,7 @@ func (s *Server) runDeploy(a *db.App, trigger string) (jobID string, started boo
 				}
 			}
 		}()
-		res := s.Runner.RunScript(context.Background(), jobID, script, "/", append(deployEnv(a), s.gitEnv(a)...))
+		res := s.runDeployScript(jobID, script, a)
 		status := "success"
 		if res.Err != nil || res.Code != 0 {
 			status = "failed"
@@ -881,28 +873,40 @@ func verifyGithubSignature(secret string, body []byte, sigHeader string) bool {
 	return hmac.Equal([]byte(expected), []byte(sigHeader))
 }
 
+// outsiderEvent reports whether a GitHub event can be caused by someone without
+// write access to the repository.
+func outsiderEvent(event string) bool {
+	switch event {
+	case "star", "watch", "fork", "issues", "issue_comment", "commit_comment", "discussion", "discussion_comment":
+		return true
+	}
+	return strings.HasPrefix(event, "pull_request")
+}
+
 func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	// Anyone can reach this endpoint, so a source that keeps sending bad calls is
 	// cut off for a minute instead of making the agent hash 5 MB bodies forever.
-	if s.hookFail.exhausted(clientIP(r)) {
+	if s.hookFail.exhausted(rateKey(r)) {
 		writeErr(w, http.StatusTooManyRequests, errors.New("too many rejected webhook calls; slow down"))
 		return
 	}
 	id := r.PathValue("id")
 	a, err := s.DB.GetApp(id)
 	if err != nil {
-		s.hookFail.allow(clientIP(r))
+		s.hookFail.allow(rateKey(r))
 		log.Printf("webhook: unknown app id %q from %s", id, clientIP(r))
 		writeErr(w, http.StatusNotFound, fmt.Errorf("not found"))
 		return
 	}
+	done := limitBodyTime(w, 30*time.Second)
 	body, err := io.ReadAll(io.LimitReader(r.Body, 5<<20))
+	done()
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
 	if a.WebhookSecret == "" || !verifyGithubSignature(a.WebhookSecret, body, r.Header.Get("X-Hub-Signature-256")) {
-		s.hookFail.allow(clientIP(r))
+		s.hookFail.allow(rateKey(r))
 		log.Printf("webhook: rejected for app %s from %s: bad or missing signature (check the secret configured on the git host)", a.Name, clientIP(r))
 		writeErr(w, http.StatusUnauthorized, fmt.Errorf("invalid signature"))
 		return
@@ -915,10 +919,25 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Anyone on GitHub can cause these, and they carry no branch, so a stranger could
+	// set off deploys with them. Everything else (push, release, ...) still deploys.
+	if outsiderEvent(event) {
+		log.Printf("webhook: ignored for app %s: event %q doesn't deploy", a.Name, event)
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored, this event doesn't deploy"})
+		return
+	}
+
+	// GitHub can send the same JSON as a form field; read the branch from there too.
+	payloadJSON := body
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+		if form, err := url.ParseQuery(string(body)); err == nil && form.Get("payload") != "" {
+			payloadJSON = []byte(form.Get("payload"))
+		}
+	}
 	var payload struct {
 		Ref string `json:"ref"`
 	}
-	_ = json.Unmarshal(body, &payload)
+	_ = json.Unmarshal(payloadJSON, &payload)
 	if payload.Ref != "" && payload.Ref != "refs/heads/"+a.Branch {
 		log.Printf("webhook: ignored for app %s: ref %s isn't the tracked branch %s", a.Name, payload.Ref, a.Branch)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored, ref not tracked branch"})
@@ -957,6 +976,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	defer s.closeWhenSignedOut(r, conn)()
 
 	ch, backlog := s.Hub.Subscribe(jobID)
 	defer s.Hub.Unsubscribe(jobID, ch)

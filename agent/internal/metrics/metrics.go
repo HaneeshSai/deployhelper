@@ -102,15 +102,40 @@ func parseUptime(s string) float64 {
 	return v
 }
 
-// parseNetDev sums received and transmitted bytes over all non-loopback interfaces.
+// virtualNet are interfaces whose traffic also passes through the server's real one
+// (containers, bridges, VPN tunnels, bonds), so counting them would count it twice.
+var virtualNet = []string{"veth", "docker", "podman", "br", "virbr", "lxc", "lxd", "vnet", "cni", "flannel", "cali",
+	"tailscale", "wg", "tun", "tap", "zt", "bond", "team", "dummy", "ifb"}
+
+func isVirtualNet(name string) bool {
+	if strings.Contains(name, ".") { // a VLAN on top of another interface
+		return true
+	}
+	for _, p := range virtualNet {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// parseNetDev sums received and transmitted bytes over the server's real network
+// interfaces. If it seems to have none (unusual containers), all but loopback count.
 func parseNetDev(s string) (rx, tx uint64) {
+	var allRx, allTx uint64
+	found := false
+	defer func() {
+		if !found {
+			rx, tx = allRx, allTx
+		}
+	}()
 	for _, line := range strings.Split(s, "\n") {
 		name, rest, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
 		}
 		name = strings.TrimSpace(name)
-		if name == "lo" || strings.HasPrefix(name, "veth") || strings.HasPrefix(name, "docker") {
+		if name == "lo" {
 			continue
 		}
 		f := strings.Fields(rest)
@@ -119,6 +144,12 @@ func parseNetDev(s string) (rx, tx uint64) {
 		}
 		r, _ := strconv.ParseUint(f[0], 10, 64)
 		t, _ := strconv.ParseUint(f[8], 10, 64)
+		allRx += r
+		allTx += t
+		if isVirtualNet(name) {
+			continue
+		}
+		found = true
 		rx += r
 		tx += t
 	}
@@ -177,8 +208,10 @@ func (c *Collector) Sample(now time.Time) (Sample, error) {
 	}
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(c.root, &st); err == nil {
-		s.DiskTotal = st.Blocks * uint64(st.Bsize)
+		// Like df: blocks reserved for root can't be used by apps, so they aren't
+		// counted as space. Otherwise a full disk would show as about 95%.
 		s.DiskUsed = (st.Blocks - st.Bfree) * uint64(st.Bsize)
+		s.DiskTotal = s.DiskUsed + st.Bavail*uint64(st.Bsize)
 	}
 
 	c.mu.Lock()
@@ -186,7 +219,8 @@ func (c *Collector) Sample(now time.Time) (Sample, error) {
 	if c.havePrev {
 		if dt := total - c.prevTotal; dt > 0 && total >= c.prevTotal {
 			busy := dt - (idle - c.prevIdle)
-			s.CPU = float64(busy) / float64(dt) * 100
+			// iowait can run backwards a little, which must not read as over 100%.
+			s.CPU = max(0, min(100, float64(int64(busy))/float64(dt)*100))
 		}
 		if secs := now.Sub(c.prevTime).Seconds(); secs > 0 {
 			if rx >= c.prevRx {
@@ -252,17 +286,58 @@ type UnitStats struct {
 // remembering each unit's previous reading.
 type UnitReader struct {
 	mu   sync.Mutex
-	prev map[string]struct {
-		nanos uint64
-		at    time.Time
+	prev map[string]unitCPU
+	// minWindow is minCPUWindow, shortened by tests.
+	minWindow time.Duration
+}
+
+type unitCPU struct {
+	nanos uint64
+	at    time.Time
+	cpu   float64
+}
+
+const (
+	// Readings closer together than this reuse the last figure, so a second open
+	// tab doesn't turn it into noise.
+	minCPUWindow = 2 * time.Second
+	// A reading older than this would give an average over the gap, not "now".
+	maxCPUWindow = time.Minute
+)
+
+// cpuSince turns a unit's CPU time into percent of one core, given its last reading.
+func cpuSince(p unitCPU, ok bool, nanos uint64, now time.Time, minWindow time.Duration) unitCPU {
+	gap := now.Sub(p.at)
+	switch {
+	case !ok || nanos < p.nanos || gap > maxCPUWindow:
+		return unitCPU{nanos: nanos, at: now}
+	case gap < minWindow:
+		return p
 	}
+	return unitCPU{nanos: nanos, at: now, cpu: float64(nanos-p.nanos) / 1e9 / gap.Seconds() * 100}
+}
+
+// fileCache is how much of a unit's memory is cached file contents, which the kernel
+// gives back whenever it is needed. 0 when it can't be read (cgroup v1).
+func fileCache(root, cgroup string) uint64 {
+	if cgroup == "" || strings.Contains(cgroup, "..") {
+		return 0
+	}
+	b, err := os.ReadFile(root + cgroup + "/memory.stat")
+	if err != nil {
+		return 0
+	}
+	var n uint64
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(line); len(f) == 2 && (f[0] == "inactive_file" || f[0] == "active_file") {
+			n += atoi64(f[1])
+		}
+	}
+	return n
 }
 
 func NewUnitReader() *UnitReader {
-	return &UnitReader{prev: map[string]struct {
-		nanos uint64
-		at    time.Time
-	}{}}
+	return &UnitReader{prev: map[string]unitCPU{}, minWindow: minCPUWindow}
 }
 
 func parseShow(out string) map[string]string {
@@ -291,7 +366,7 @@ func (r *UnitReader) Read(ctx context.Context, unit string) UnitStats {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "systemctl", "show", unit,
-		"-p", "ActiveState,SubState,MemoryCurrent,CPUUsageNSec,NRestarts,ActiveEnterTimestamp,LoadState").Output()
+		"-p", "ActiveState,SubState,MemoryCurrent,CPUUsageNSec,NRestarts,ActiveEnterTimestamp,LoadState,ControlGroup").Output()
 	if err != nil {
 		return st
 	}
@@ -302,20 +377,16 @@ func (r *UnitReader) Read(ctx context.Context, unit string) UnitStats {
 	}
 	st.State, st.SubState = m["ActiveState"], m["SubState"]
 	st.MemBytes = atoi64(m["MemoryCurrent"])
+	st.MemBytes -= min(fileCache("/sys/fs/cgroup", m["ControlGroup"]), st.MemBytes)
 	st.Restarts = int(atoi64(m["NRestarts"]))
 	st.Since = m["ActiveEnterTimestamp"]
 
 	nanos, now := atoi64(m["CPUUsageNSec"]), time.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if p, ok := r.prev[unit]; ok && nanos >= p.nanos {
-		if secs := now.Sub(p.at).Seconds(); secs > 0 {
-			st.CPU = float64(nanos-p.nanos) / 1e9 / secs * 100
-		}
-	}
-	r.prev[unit] = struct {
-		nanos uint64
-		at    time.Time
-	}{nanos, now}
+	p, ok := r.prev[unit]
+	next := cpuSince(p, ok, nanos, now, r.minWindow)
+	r.prev[unit] = next
+	st.CPU = next.cpu
 	return st
 }
