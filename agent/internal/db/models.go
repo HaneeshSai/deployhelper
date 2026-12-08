@@ -73,6 +73,13 @@ type App struct {
 
 	// Adoption is set for a site that was already on the server before deployhelper.
 	Adoption *Adoption `json:"adoption,omitempty"`
+
+	// ProjectID is set for a part of a project (a monorepo): the project owns the checkout,
+	// and this app is built and run in Subdir inside it (Workdir is that folder). Kind is
+	// backend, frontend or build.
+	ProjectID string `json:"projectId,omitempty"`
+	Subdir    string `json:"subdir,omitempty"`
+	Kind      string `json:"kind,omitempty"`
 }
 
 type DeployLog struct {
@@ -86,7 +93,7 @@ type DeployLog struct {
 	LogPath    string  `json:"logPath"`
 }
 
-const appColumns = `id, name, repo_url, branch, runtime, workdir, install_cmd, build_cmd, start_cmd, port, domain, env_json, webhook_secret, created_at, access_method, access_user, access_token, site_json, adopt_json`
+const appColumns = `id, name, repo_url, branch, runtime, workdir, install_cmd, build_cmd, start_cmd, port, domain, env_json, webhook_secret, created_at, access_method, access_user, access_token, site_json, adopt_json, project_id, subdir, kind`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -95,7 +102,7 @@ func scanApp(row rowScanner) (*App, error) {
 	var envJSON, siteJSON, adoptJSON string
 	if err := row.Scan(&a.ID, &a.Name, &a.RepoURL, &a.Branch, &a.Runtime, &a.Workdir, &a.InstallCmd, &a.BuildCmd,
 		&a.StartCmd, &a.Port, &a.Domain, &envJSON, &a.WebhookSecret, &a.CreatedAt,
-		&a.AccessMethod, &a.AccessUser, &a.AccessToken, &siteJSON, &adoptJSON); err != nil {
+		&a.AccessMethod, &a.AccessUser, &a.AccessToken, &siteJSON, &adoptJSON, &a.ProjectID, &a.Subdir, &a.Kind); err != nil {
 		return nil, err
 	}
 	if adoptJSON != "" {
@@ -134,10 +141,22 @@ func (d *DB) CreateApp(a *App) error {
 		}
 		adoptJSON = string(b)
 	}
-	_, err = d.Exec(`INSERT INTO apps (id, name, repo_url, branch, runtime, workdir, install_cmd, build_cmd, start_cmd, port, domain, env_json, webhook_secret, access_method, access_user, access_token, adopt_json)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	// A frontend that isn't published yet still keeps its build folder for when it is.
+	siteJSON := ""
+	if a.Site.Mode != "" || a.Site.StaticDir != "" {
+		b, err := json.Marshal(a.Site)
+		if err != nil {
+			return err
+		}
+		siteJSON = string(b)
+		if a.Site.Mode != "" && len(a.Site.Domains) > 0 {
+			a.Domain = a.Site.Domains[0]
+		}
+	}
+	_, err = d.Exec(`INSERT INTO apps (id, name, repo_url, branch, runtime, workdir, install_cmd, build_cmd, start_cmd, port, domain, env_json, webhook_secret, access_method, access_user, access_token, adopt_json, site_json, project_id, subdir, kind)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		a.ID, a.Name, a.RepoURL, a.Branch, a.Runtime, a.Workdir, a.InstallCmd, a.BuildCmd, a.StartCmd, a.Port, a.Domain,
-		string(envJSON), a.WebhookSecret, a.AccessMethod, a.AccessUser, a.AccessToken, adoptJSON)
+		string(envJSON), a.WebhookSecret, a.AccessMethod, a.AccessUser, a.AccessToken, adoptJSON, siteJSON, a.ProjectID, a.Subdir, a.Kind)
 	a.HasToken = a.AccessToken != ""
 	return err
 }

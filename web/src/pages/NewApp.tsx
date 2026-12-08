@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import type { AccessMethod } from '../types'
 import AccessMethodPicker from '../components/AccessMethodPicker'
@@ -100,7 +100,13 @@ export default function NewApp() {
 
   return (
     <div>
-      <h1>{adopting ? 'Deploy an existing site' : 'New app'}</h1>
+      <h1>{adopting ? 'Deploy an existing site' : 'New single app'}</h1>
+      {!adopting && (
+        <p className="callout">
+          One repository with a frontend and a backend (or several)? <Link to="/projects/new">Create a project</Link> instead: one
+          checkout, every folder deployed with one button.
+        </p>
+      )}
       {adopting && (
         <div className="callout">
           <strong>This site is already running on the server.</strong> It stays exactly where it is and keeps being served by

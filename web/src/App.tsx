@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
-import { NavLink, Route, Routes, useLocation } from 'react-router-dom'
+import { Link, NavLink, Route, Routes, useLocation } from 'react-router-dom'
 import { api, auth, setAuthMode, LOGIN_URL, type AuthStatus } from './api'
 import { Logo } from './components/Logo'
 import ErrorBoundary from './components/ErrorBoundary'
@@ -7,6 +7,9 @@ import Dashboard from './pages/Dashboard'
 import Apps from './pages/Apps'
 import NewApp from './pages/NewApp'
 import AppDetail from './pages/AppDetail'
+import Projects from './pages/Projects'
+import NewProject from './pages/NewProject'
+import ProjectDetail from './pages/ProjectDetail'
 import Logs from './pages/Logs'
 import Metrics from './pages/Metrics'
 import Firewall from './pages/Firewall'
@@ -51,6 +54,7 @@ export default function App() {
     return <SignIn status={status} onDone={() => refreshStatus()} />
   }
   const hasLogin = status.mode !== 'none'
+  const onProjects = location.pathname === '/' || (location.pathname.startsWith('/projects/') && location.pathname !== '/projects/new')
 
   return (
     <div className="layout">
@@ -58,24 +62,33 @@ export default function App() {
         <div className="sidebar-logo">
           <Logo />
         </div>
+        <div className="sidebar-new">
+          <Link to="/projects/new">
+            <button>
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                <path d="M8 3v10M3 8h10" />
+              </svg>
+              <span>New project</span>
+            </button>
+          </Link>
+        </div>
         <nav>
-          <div className="sidebar-section">Manage</div>
-          <NavLink to="/" end>
+          <div className="sidebar-section">Deploy</div>
+          <NavLink to="/" end className={() => (onProjects ? 'active' : '')}>
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="2" y="2.5" width="12" height="4.5" rx="1" />
-              <rect x="2" y="9" width="12" height="4.5" rx="1" />
-              <path d="M4.5 4.75h.01M4.5 11.25h.01" />
+              <rect x="2" y="2" width="5" height="5" rx="1.2" />
+              <rect x="9" y="2" width="5" height="5" rx="1.2" />
+              <rect x="2" y="9" width="5" height="5" rx="1.2" />
+              <rect x="9" y="9" width="5" height="5" rx="1.2" />
             </svg>
-            <span>System</span>
+            <span>Projects</span>
           </NavLink>
           <NavLink to="/apps">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="2" y="2" width="5" height="5" rx="1" />
-              <rect x="9" y="2" width="5" height="5" rx="1" />
-              <rect x="2" y="9" width="5" height="5" rx="1" />
-              <rect x="9" y="9" width="5" height="5" rx="1" />
+              <circle cx="8" cy="8" r="6" />
+              <path d="M2 8h12M8 2c2 1.8 3 3.8 3 6s-1 4.2-3 6c-2-1.8-3-3.8-3-6s1-4.2 3-6z" />
             </svg>
-            <span>Sites &amp; apps</span>
+            <span>Sites on this server</span>
           </NavLink>
           <NavLink to="/auto-deploy">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -83,17 +96,21 @@ export default function App() {
             </svg>
             <span>Auto-deploy</span>
           </NavLink>
+
+          <div className="sidebar-section">Server</div>
+          <NavLink to="/system">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="2" y="2.5" width="12" height="4.5" rx="1" />
+              <rect x="2" y="9" width="12" height="4.5" rx="1" />
+              <path d="M4.5 4.75h.01M4.5 11.25h.01" />
+            </svg>
+            <span>Overview &amp; tools</span>
+          </NavLink>
           <NavLink to="/metrics">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
               <path d="M2 13V3M2 13h12M5 10l3-3 2 2 4-5" />
             </svg>
             <span>Metrics</span>
-          </NavLink>
-          <NavLink to="/firewall">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M8 2l5 2v4c0 3-2.2 5-5 6-2.8-1-5-3-5-6V4l5-2z" />
-            </svg>
-            <span>Ports</span>
           </NavLink>
           <NavLink to="/databases">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -107,14 +124,20 @@ export default function App() {
               <circle cx="8" cy="8" r="2.2" />
               <path d="M8 2v1.6M8 12.4V14M2 8h1.6M12.4 8H14M3.8 3.8l1.1 1.1M11.1 11.1l1.1 1.1M3.8 12.2l1.1-1.1M11.1 4.9l1.1-1.1" />
             </svg>
-            <span>Backends</span>
+            <span>Services</span>
           </NavLink>
           <NavLink to="/caddy">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="8" cy="8" r="6" />
-              <path d="M2 8h12M8 2c2 1.8 3 3.8 3 6s-1 4.2-3 6c-2-1.8-3-3.8-3-6s1-4.2 3-6z" />
+              <path d="M3 3.5h10v9H3z" />
+              <path d="M5.5 6.5l2 1.5-2 1.5M8.5 10h2" />
             </svg>
-            <span>Caddy</span>
+            <span>Caddy (web server)</span>
+          </NavLink>
+          <NavLink to="/firewall">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M8 2l5 2v4c0 3-2.2 5-5 6-2.8-1-5-3-5-6V4l5-2z" />
+            </svg>
+            <span>Ports &amp; firewall</span>
           </NavLink>
           <NavLink to="/logs">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
@@ -157,7 +180,10 @@ export default function App() {
           {/* Keyed by path so moving to another page clears a crashed one. */}
           <ErrorBoundary key={location.pathname}>
           <Routes>
-            <Route path="/" element={<Dashboard />} />
+            <Route path="/" element={<Projects />} />
+            <Route path="/projects/new" element={<NewProject />} />
+            <Route path="/projects/:id" element={<ProjectDetail />} />
+            <Route path="/system" element={<Dashboard />} />
             <Route path="/apps" element={<Apps />} />
             <Route path="/apps/new" element={<NewApp />} />
             <Route path="/auto-deploy" element={<AutoDeploy />} />

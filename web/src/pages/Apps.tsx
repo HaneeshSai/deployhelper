@@ -175,19 +175,20 @@ export default function Apps() {
 
   return (
     <div>
-      <div className="row-between">
-        <h1>Sites &amp; apps</h1>
-        <div className="button-row" style={{ margin: 0 }}>
-          <Link to="/auto-deploy"><button>Set up auto-deploy</button></Link>
-          <button className="ghost" onClick={load}>Rescan</button>
+      <div className="page-head">
+        <div>
+          <h1>Sites on this server</h1>
+          <p className="muted">
+            Everything Caddy serves here, read from the Caddyfile: frontends with the repository behind them, backends with the
+            service that runs them. Sites made before deployhelper can be deployed from here too.
+          </p>
+        </div>
+        <div className="page-actions">
+          <Link to="/projects/new"><button>+ New project</button></Link>
+          <Link to="/apps/new"><button className="ghost">+ Single app</button></Link>
+          <button className="quiet" onClick={load}>Rescan</button>
         </div>
       </div>
-      <p className="muted">
-        Everything Caddy serves on this server. <strong>Sites</strong> are found by reading the Caddyfile: for frontends, the
-        build folder and the GitHub repo behind it; for backends, the service that runs them (manage those on the{' '}
-        <Link className="link" to="/services">Backends &amp; services</Link> page). <strong>Apps</strong> are projects deployhelper itself
-        deploys from git.
-      </p>
       {error && <p className="error">{error}</p>}
 
       {!scan ? (
@@ -274,12 +275,7 @@ export default function Apps() {
         </>
       )}
 
-      <div className="row-between" style={{ marginTop: 28 }}>
-        <h2 style={{ margin: 0 }}>Deployed by deployhelper</h2>
-        <Link to="/apps/new">
-          <button>+ New app</button>
-        </Link>
-      </div>
+      <h2 style={{ marginTop: 36 }}>Single apps deployed by deployhelper</h2>
       {loading ? (
         <p>loading…</p>
       ) : apps.length === 0 ? (
@@ -288,7 +284,7 @@ export default function Apps() {
         </p>
       ) : (
         <div className="app-grid">
-          {apps.map((a) => (
+          {apps.filter((a) => !a.projectId).map((a) => (
             <Link to={`/apps/${a.id}`} key={a.id} className="app-card">
               <h3>{a.name}{a.adoption && <span className="tag">existing site</span>}</h3>
               <p className="muted">{a.repoUrl}</p>

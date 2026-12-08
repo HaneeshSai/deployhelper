@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, ApiError } from '../api'
 import type { App, DeployLog, ServiceAction, UpdateAppBody } from '../types'
 import LogStream from '../components/LogStream'
@@ -49,6 +49,7 @@ export default function AppDetail() {
   if (!app) return <p>loading…</p>
 
   const hasService = app.startCmd !== '' && app.runtime !== 'static'
+  const part = !!app.projectId
 
   async function runDeploy() {
     if (!id) return
@@ -158,7 +159,7 @@ export default function AppDetail() {
     setConfirmDelete(false)
     await withSudo(`Delete ${app.name}`, async (pw) => {
       await api.deleteApp(id, { sudoPassword: pw, deleteFiles })
-      navigate('/apps')
+      navigate(app.projectId ? `/projects/${app.projectId}` : '/apps')
     })
   }
 
@@ -166,15 +167,35 @@ export default function AppDetail() {
 
   return (
     <div>
-      <div className="row-between">
-        <h1>{app.name}</h1>
-        <span className={`badge ${status === 'active' ? 'badge-ok' : 'badge-missing'}`}>{status}</span>
+      {part ? (
+        <Link to={`/projects/${app.projectId}`} className="crumb">← Project</Link>
+      ) : (
+        <Link to="/" className="crumb">← Projects</Link>
+      )}
+      <div className="page-head" style={{ marginBottom: 8 }}>
+        <div>
+          <div className="row" style={{ margin: 0, gap: 12 }}>
+            <h1 style={{ margin: 0 }}>{app.name}</h1>
+            {hasService && <span className={`badge ${status === 'active' ? 'badge-ok' : status === 'failed' ? 'badge-error' : 'badge-missing'}`}>{status}</span>}
+          </div>
+          <p className="muted">
+            {part ? (
+              <>
+                {app.kind} in <code>{app.subdir === '.' ? '/' : `${app.subdir}/`}</code> of the project
+                {hasService && <> · port {app.port}</>}
+              </>
+            ) : (
+              <>
+                {app.repoUrl} · branch {app.branch}
+              </>
+            )}
+          </p>
+        </div>
       </div>
-      <p className="muted">{app.repoUrl} · branch {app.branch}</p>
 
       <div className="button-row">
         <button onClick={runDeploy} disabled={busy === 'deploy'}>
-          {busy === 'deploy' ? 'Starting…' : 'Deploy now'}
+          {busy === 'deploy' ? 'Starting…' : part ? 'Deploy the project' : 'Deploy now'}
         </button>
         {hasService && (
           <>
@@ -232,8 +253,12 @@ export default function AppDetail() {
         </div>
       )}
 
-      <h2>Repository access</h2>
-      <RepoAccess appId={app.id} onChanged={refresh} />
+      {!part && (
+        <>
+          <h2>Repository access</h2>
+          <RepoAccess appId={app.id} onChanged={refresh} />
+        </>
+      )}
 
       <h2>Publish on a domain</h2>
       {app.adoption && (
@@ -253,14 +278,22 @@ export default function AppDetail() {
       <h2>Environment variables</h2>
       <EnvEditor appId={app.id} isStatic={!hasService} onSaveAndDeploy={runDeploy} />
 
-      <h2>Auto deploy</h2>
-      <AutoDeployPanel app={app} />
+      {!part && (
+        <>
+          <h2>Auto deploy</h2>
+          <AutoDeployPanel app={app} />
+        </>
+      )}
 
       <h2>Settings</h2>
       <AppSettings app={app} editing={editingSettings} onEditingChange={setEditingSettings} onSave={saveSettings} />
 
       <h2>Deploy history</h2>
-      {logs.length === 0 ? (
+      {part ? (
+        <p className="muted">
+          This part deploys with its project: see the history and auto-deploy on the <Link className="link" to={`/projects/${app.projectId}`}>project page</Link>.
+        </p>
+      ) : logs.length === 0 ? (
         <p className="muted">No deploys yet.</p>
       ) : (
         <table className="tool-table">

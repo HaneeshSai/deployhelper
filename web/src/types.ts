@@ -73,6 +73,76 @@ export type App = {
   site: SiteConfig
   // Set for a site that was already on the server and is now deployed from here.
   adoption?: { buildDir: string; keepRemote: boolean; ownerUid: number; ownerGid: number; serviceUnit?: string }
+  // Set for a part of a project (a monorepo folder).
+  projectId?: string
+  subdir?: string
+  kind?: PartKind
+}
+
+export type PartKind = 'frontend' | 'backend' | 'build'
+
+export type EnvVar = { key: string; value: string }
+
+export type ScanFolder = {
+  path: string
+  name: string
+  kind: PartKind | 'skip'
+  why: string
+  framework: string
+  buildCmd: string
+  startCmd: string
+  outputDir: string
+  env: EnvVar[]
+  hasPrisma: boolean
+  packageJson: boolean
+}
+
+export type ProjectScan = {
+  repoUrl: string
+  branch: string
+  scan: { workspaces: boolean; packageManager: string; installCmd: string; folders: ScanFolder[] }
+}
+
+export type ProjectPart = App & { status: string; installed: boolean }
+
+export type Project = {
+  id: string
+  name: string
+  repoUrl: string
+  branch: string
+  workdir: string
+  installCmd: string
+  accessMethod: AccessMethod
+  accessUser: string
+  hasToken: boolean
+  webhookSecret?: string
+  ownsFolder: boolean
+  createdAt: string
+  parts: ProjectPart[]
+  lastDeploy: DeployLog | null
+  deploying: string
+}
+
+export type PartInput = {
+  path: string
+  kind: PartKind | 'skip'
+  name?: string
+  buildCmd: string
+  startCmd: string
+  outputDir: string
+  port?: number
+  domain: string
+  www: boolean
+  env: Record<string, string>
+}
+
+export type RepoAccessInput = {
+  repoUrl: string
+  branch: string
+  accessMethod: AccessMethod
+  accessToken?: string
+  accessUser?: string
+  keyId?: string
 }
 
 export type AccessMethod = 'none' | 'ssh' | 'token' | 'system'

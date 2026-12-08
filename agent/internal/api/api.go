@@ -185,6 +185,8 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("GET /api/apps/{id}/webhook-log", s.handleWebhookLog)
 	s.Mux.HandleFunc("GET /api/apps/{id}/journal", s.handleJournal)
 
+	s.projectRoutes()
+
 	s.Mux.HandleFunc("POST /webhooks/{id}", s.handleWebhook)
 
 	s.Mux.HandleFunc("GET /ws", s.handleWS)
@@ -674,6 +676,13 @@ func (s *Server) handleDeleteApp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	logs, err := s.DB.DeleteAppRecords(id)
+	if err != nil {
+		log.Printf("delete deploy history of %s: %v", a.Name, err)
+	}
+	for _, l := range logs {
+		_ = os.Remove(l)
+	}
 	if err := s.DB.DeleteApp(id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -681,6 +690,7 @@ func (s *Server) handleDeleteApp(w http.ResponseWriter, r *http.Request) {
 	// Secrets tied to this app go with it.
 	_ = gitauth.RemoveKey(s.Paths, id)
 	_ = os.Remove(s.Paths.EnvFile(a.Name))
+	_ = os.Remove(s.buildEnvPath(a.Name))
 	if req.DeleteFiles {
 		s.removeAppFolder(a)
 	}
@@ -804,13 +814,30 @@ func (s *Server) runDeploy(a *db.App, trigger string) (jobID string, started boo
 	return jobID, true
 }
 
+// hookTarget is what a webhook deploys: an app or a whole project.
+type hookTarget struct {
+	ID, Name, Branch, WebhookSecret string
+	deploy                          func(trigger string) (string, bool)
+}
+
+// runDeployFor deploys an app, or the whole project when it is part of one (its folder is
+// inside the project's checkout, which only the project pulls and installs).
+func (s *Server) runDeployFor(a *db.App, trigger string) (string, bool) {
+	if a.ProjectID != "" {
+		if p, err := s.DB.GetProject(a.ProjectID); err == nil {
+			return s.runProjectDeploy(p, trigger)
+		}
+	}
+	return s.runDeploy(a, trigger)
+}
+
 func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	a, err := s.DB.GetApp(r.PathValue("id"))
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
-	jobID, started := s.runDeploy(a, "manual")
+	jobID, started := s.runDeployFor(a, "manual")
 	status := "deploy started"
 	if !started {
 		status = "a deploy is already running; another will follow it"
@@ -973,8 +1000,15 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	a, err := s.DB.GetApp(id)
-	if err != nil {
+	// A webhook belongs to an app or to a project; both deploy the same way from here.
+	var a *hookTarget
+	if app, err := s.DB.GetApp(id); err == nil {
+		a = &hookTarget{ID: app.ID, Name: app.Name, Branch: app.Branch, WebhookSecret: app.WebhookSecret,
+			deploy: func(trigger string) (string, bool) { return s.runDeployFor(app, trigger) }}
+	} else if p, err := s.DB.GetProject(id); err == nil {
+		a = &hookTarget{ID: p.ID, Name: p.Name, Branch: p.Branch, WebhookSecret: p.WebhookSecret,
+			deploy: func(trigger string) (string, bool) { return s.runProjectDeploy(p, trigger) }}
+	} else {
 		s.hookFail.allow(rateKey(r))
 		log.Printf("webhook: unknown app id %q from %s", id, clientIP(r))
 		writeErr(w, http.StatusNotFound, fmt.Errorf("not found"))
@@ -1030,7 +1064,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	jobID, started := s.runDeploy(a, "webhook")
+	jobID, started := a.deploy("webhook")
 	if !started {
 		note("queued", "a deploy was already running; one more will follow it")
 		log.Printf("webhook: a deploy of app %s is already running (%s); one more is queued behind it", a.Name, jobID)

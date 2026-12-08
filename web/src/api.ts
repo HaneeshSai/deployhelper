@@ -36,6 +36,10 @@ import type {
   WebhookBase,
   AdoptItem,
   AdoptResult,
+  PartInput,
+  Project,
+  ProjectScan,
+  RepoAccessInput,
 } from './types'
 
 const SITE_URL = import.meta.env.VITE_SITE_URL ?? 'http://localhost:3000'
@@ -103,6 +107,25 @@ export const fw = {
     request<{ message: string }>('/api/firewall/enable', post({ sudoPassword })),
   disable: (sudoPassword?: string) =>
     request<{ status: string }>('/api/firewall/disable', post({ sudoPassword })),
+}
+
+export const projects = {
+  list: () => request<Project[]>('/api/projects'),
+  get: (id: string) => request<Project>(`/api/projects/${id}`),
+  newKey: () => request<{ keyId: string; publicKey: string; fingerprint: string }>('/api/projects/key', post({})),
+  scan: (access: RepoAccessInput) => request<ProjectScan>('/api/projects/scan', post(access)),
+  rescan: (id: string) => request<ProjectScan>(`/api/projects/${id}/scan`),
+  create: (body: RepoAccessInput & { name: string; workdir?: string; installCmd: string; parts: PartInput[]; sudoPassword?: string }) =>
+    request<Project>('/api/projects', post(body)),
+  update: (id: string, body: { branch: string; installCmd: string }) =>
+    request<Project>(`/api/projects/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  addParts: (id: string, parts: PartInput[], sudoPassword?: string) =>
+    request<Project>(`/api/projects/${id}/parts`, post({ parts, sudoPassword })),
+  deploy: (id: string) => request<{ status: string; jobId: string }>(`/api/projects/${id}/deploy`, post({})),
+  logs: (id: string) => request<DeployLog[]>(`/api/projects/${id}/logs`),
+  webhookLog: (id: string) => request<WebhookDelivery[]>(`/api/projects/${id}/webhook-log`),
+  remove: (id: string, body: { sudoPassword?: string; database?: string }) =>
+    request<{ removedFolder: string; problems: string[] }>(`/api/projects/${id}`, { method: 'DELETE', body: JSON.stringify(body) }),
 }
 
 export const pg = {

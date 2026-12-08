@@ -551,7 +551,11 @@ func (s *Server) handleChecks(w http.ResponseWriter, r *http.Request) {
 		st := s.Units.Read(ctx, a.ServiceUnit())
 		add(checks.Service(st.State, st.SubState), true)
 		if a.Port > 0 {
-			add(s.Checker.Port(ctx, a.Port, fmt.Sprintf("App on port %d", a.Port)), true)
+			c := s.Checker.Port(ctx, a.Port, fmt.Sprintf("App on port %d", a.Port))
+			if v := strings.TrimSpace(a.Env["PORT"]); c.Status == checks.Fail && v != "" && v != fmt.Sprint(a.Port) && a.ProjectID == "" {
+				c.Message += fmt.Sprintf(" Its environment variables set PORT=%s, so it listens there: remove PORT or set it to %d, then update the service.", v, a.Port)
+			}
+			add(c, true)
 		}
 	}
 	c := a.Site
@@ -641,7 +645,9 @@ func (s *Server) writeEnvFile(a *db.App) error {
 	for k, v := range a.Env {
 		env[k] = v
 	}
-	if _, ok := env["PORT"]; !ok && a.Port > 0 {
+	// The app's port is the one Caddy and the health checks use. A project's backend always gets
+	// it; an app on its own keeps a PORT it was given, as it always has.
+	if _, ok := env["PORT"]; (!ok || a.ProjectID != "") && a.Port > 0 {
 		env["PORT"] = fmt.Sprint(a.Port)
 	}
 	for k := range env {

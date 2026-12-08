@@ -119,7 +119,7 @@ export default function Dashboard() {
 
   return (
     <div>
-      <h1>System status</h1>
+      <h1>Server overview</h1>
 
       <div className="panel">
         <h3>Server distro</h3>

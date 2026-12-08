@@ -46,7 +46,8 @@ export default function SitePanel({
       setInfo(i)
       setOthers(all.filter((a) => a.id !== app.id && a.port > 0))
       const s = i.site
-      setMode(s.mode)
+      // A project part that isn't published yet starts on the shape that fits it.
+      setMode(s.mode || (app.kind === 'frontend' ? 'static' : app.kind === 'backend' ? 'proxy' : ''))
       setDomains(s.domains.join('\n'))
       setWww(s.www)
       setStaticDir(s.staticDir || 'dist')
@@ -57,7 +58,7 @@ export default function SitePanel({
     } catch (err) {
       setError((err as Error).message)
     }
-  }, [app.id])
+  }, [app.id, app.kind])
 
   useEffect(() => {
     load()
