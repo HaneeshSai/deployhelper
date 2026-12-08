@@ -143,7 +143,7 @@ func TestProjectScanCreateDeployDelete(t *testing.T) {
 
 	// Create with commands that need no npm, so the deploy really runs here.
 	create := map[string]any{
-		"name": "mono", "installCmd": "echo installed > .installed",
+		"name": "mono", "installCmd": "echo \"installed secret=$SECRET api=$VITE_API_URL port=${PORT:-none}\" > .installed",
 		"parts": []map[string]any{
 			{"path": "shared", "kind": "build", "buildCmd": "echo shared > built.txt"},
 			{"path": "server", "kind": "backend", "buildCmd": "test -f ../shared/built.txt\necho \"port=$PORT secret=$SECRET\" > built.txt", "startCmd": "node dist/server.js",
@@ -198,7 +198,9 @@ func TestProjectScanCreateDeployDelete(t *testing.T) {
 		b, _ := os.ReadFile(filepath.Join(proj.Workdir, rel))
 		return strings.TrimSpace(string(b))
 	}
-	if read(".installed") != "installed" || read("shared/built.txt") != "shared" {
+	// The install sees every part's variables (a postinstall such as prisma generate needs the
+	// backend's), but not a backend's PORT.
+	if read(".installed") != "installed secret=s3 api=https://api.example.com port=none" || read("shared/built.txt") != "shared" {
 		t.Errorf("install or shared build didn't run:\n%s", logText)
 	}
 	if got := read("server/built.txt"); got != "port="+itoa(backendPort)+" secret=s3" {
@@ -215,7 +217,7 @@ func TestProjectScanCreateDeployDelete(t *testing.T) {
 	if !strings.Contains(string(envFile), `PORT="`+itoa(backendPort)+`"`) {
 		t.Errorf("backend env file: %s", envFile)
 	}
-	if _, err := os.Stat(s.buildEnvPath("mono-web")); !os.IsNotExist(err) {
+	if left, _ := filepath.Glob(filepath.Join(s.Paths.Env(), "*.sh")); len(left) > 0 {
 		t.Error("build environment files must be removed after the deploy")
 	}
 

@@ -847,7 +847,26 @@ func (s *Server) deployProject(jobID string, p *db.Project) runner.Result {
 		}
 		envFiles = append(envFiles, path)
 	}
-	script := projectScript(p, parts, s.buildEnvPath)
+	// The install step runs every package's install scripts (a backend's `prisma generate`
+	// needs DATABASE_URL), so it sees all the parts' variables, a backend's winning a clash.
+	installEnv := s.buildEnvPath("project-" + p.ID + ".install")
+	merged := map[string]string{}
+	for _, kind := range []string{db.KindFrontend, db.KindBuild, db.KindBackend} {
+		for i := range parts {
+			if parts[i].Kind == kind {
+				for k, v := range partEnv(&parts[i]) {
+					if k != "PORT" {
+						merged[k] = v
+					}
+				}
+			}
+		}
+	}
+	if err := writeFile0600(installEnv, []byte(buildEnvScript(merged))); err != nil {
+		return s.refuseDeploy(jobID, fmt.Errorf("could not write the install environment: %w", err))
+	}
+	envFiles = append(envFiles, installEnv)
+	script := projectScript(p, parts, s.buildEnvPath, installEnv)
 	env := append(runner.BaseEnv(), projectBaseEnv()...)
 	env = append(env, gitauth.Env(s.Paths, p.ID, gitauth.Method(p.AccessMethod), p.AccessUser, p.AccessToken)...)
 	_ = os.MkdirAll(s.Paths.SSH(), 0o700)
@@ -902,7 +921,7 @@ func envKeyOK(k string) bool { return envKeyPattern.MatchString(k) }
 // projectScript pulls the code once, installs once and builds each part in its folder. Shared
 // libraries come first (ListParts orders them), each build runs in a subshell with only that
 // part's variables, and set -e stops at the first failure.
-func projectScript(p *db.Project, parts []db.App, envPath func(string) string) string {
+func projectScript(p *db.Project, parts []db.App, envPath func(string) string, installEnv string) string {
 	var b strings.Builder
 	b.WriteString("set -e\n")
 	b.WriteString("echo 500 > /proc/self/oom_score_adj 2>/dev/null || true\n")
@@ -925,7 +944,7 @@ func projectScript(p *db.Project, parts []db.App, envPath func(string) string) s
 	fmt.Fprintf(&b, "%s log -1 --format='==> at %%h %%s' || true\n", git)
 	if p.InstallCmd != "" {
 		b.WriteString("echo '==> installing dependencies'\n")
-		fmt.Fprintf(&b, "%s\n", p.InstallCmd)
+		fmt.Fprintf(&b, "(\n  set -a\n  . %s\n  set +a\n%s\n)\n", shellQuote(installEnv), indent(p.InstallCmd))
 	}
 	for _, a := range parts {
 		if a.BuildCmd == "" {
