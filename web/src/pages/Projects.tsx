@@ -15,7 +15,9 @@ export function partState(p: ProjectPart, project: Project): { label: string; to
   const last = project.lastDeploy?.status
   if (!last) return { label: 'not deployed', tone: 'missing' }
   if (last === 'success') return { label: p.kind === 'frontend' ? (p.site.mode ? 'live' : 'built') : 'built', tone: 'ok' }
-  return { label: 'last deploy failed', tone: 'error' }
+  // A project deploy stops at the first failing step, so a failed deploy says nothing about
+  // this part itself: it just wasn't updated.
+  return { label: 'not updated', tone: 'warn' }
 }
 
 export function projectState(p: Project): { label: string; tone: string } {
