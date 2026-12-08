@@ -1179,3 +1179,17 @@ func decodeOptional(r *http.Request, v any) error {
 }
 
 func sortStrings(s []string) { sort.Strings(s) }
+
+// projectDeployedOnce reports whether a deploy of the project has ever succeeded.
+func (s *Server) projectDeployedOnce(id string) bool {
+	logs, err := s.DB.ListDeployLogs(id)
+	if err != nil {
+		return false
+	}
+	for _, l := range logs {
+		if l.Status == "success" {
+			return true
+		}
+	}
+	return false
+}

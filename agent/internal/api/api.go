@@ -855,6 +855,12 @@ func (s *Server) handleWriteSystemd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, fmt.Errorf("this app runs as your own service %s; deployhelper restarts it on deploy but never rewrites it", a.ServiceUnit()))
 		return
 	}
+	// A project's backend is started by the project's deploy once everything built; starting
+	// it before then only loops on a missing build.
+	if a.ProjectID != "" && !s.projectDeployedOnce(a.ProjectID) {
+		writeErr(w, http.StatusConflict, errors.New("deploy the project first: its backend starts by itself once the build succeeds"))
+		return
+	}
 	if err := s.writeEnvFile(a); err != nil {
 		writeErr(w, http.StatusInternalServerError, errors.New("could not write the app's environment file"))
 		return
