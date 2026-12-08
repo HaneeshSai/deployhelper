@@ -169,8 +169,10 @@ func (s *Server) routes() {
 	s.Mux.HandleFunc("PUT /api/apps/{id}/access", s.handleSetAccess)
 	s.Mux.HandleFunc("POST /api/apps/{id}/access/key", s.handleRegenerateKey)
 	s.Mux.HandleFunc("POST /api/apps/{id}/access/test", s.handleTestAccess)
+	s.Mux.HandleFunc("POST /api/access/probe", s.handleProbeAccess)
 
 	s.Mux.HandleFunc("POST /api/apps/{id}/deploy", s.handleDeploy)
+	s.Mux.HandleFunc("POST /api/apps/{id}/folder", s.handleMoveFolder)
 	s.Mux.HandleFunc("POST /api/apps/{id}/systemd", s.handleWriteSystemd)
 	s.Mux.HandleFunc("GET /api/apps/{id}/status", s.handleAppStatus)
 	s.Mux.HandleFunc("POST /api/apps/{id}/service/{action}", s.handleServiceAction)
@@ -436,6 +438,11 @@ func (s *Server) createApp(ctx context.Context, req createAppReq) (*db.App, int,
 	workdir, err := s.resolveWorkdir(req.Name, req.Workdir)
 	if err != nil {
 		return nil, http.StatusBadRequest, err
+	}
+	if !req.Adopt && strings.TrimSpace(req.Workdir) != "" {
+		if err := cloneTargetOK(workdir, req.Name); err != nil {
+			return nil, http.StatusBadRequest, err
+		}
 	}
 	if req.Env == nil {
 		req.Env = map[string]string{}
@@ -722,6 +729,9 @@ func deployScript(a *db.App) string {
 	fmt.Fprintf(&b, "  %s fetch origin %s\n", git, shellQuote(a.Branch))
 	fmt.Fprintf(&b, "  %s reset --hard %s\n", git, shellQuote("origin/"+a.Branch))
 	fmt.Fprintf(&b, "else\n")
+	// git only clones into an empty folder; say why instead of git's bare "already exists".
+	fmt.Fprintf(&b, "  if [ -n \"$(ls -A)\" ]; then echo \"%s already has files in it but isn't a git checkout, so the repository can't be cloned there. Change the app's folder to an empty or new one (for example %s), or empty this one, then deploy again.\" >&2; exit 1; fi\n",
+		shellEcho(a.Workdir), shellEcho(filepath.Join(a.Workdir, a.Name)))
 	fmt.Fprintf(&b, "  %s clone --branch %s -- %s .\n", git, shellQuote(a.Branch), shellQuote(a.RepoURL))
 	fmt.Fprintf(&b, "fi\n")
 	if a.InstallCmd != "" {

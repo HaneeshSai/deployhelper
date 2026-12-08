@@ -195,6 +195,12 @@ func (d *DB) UpdateAppSettings(id string, v AppSettings) error {
 	return err
 }
 
+// SetAppWorkdir moves an app to another folder (only before its first checkout).
+func (d *DB) SetAppWorkdir(id, workdir string) error {
+	_, err := d.Exec(`UPDATE apps SET workdir = ? WHERE id = ?`, workdir, id)
+	return err
+}
+
 func (d *DB) SetAppEnv(id string, env map[string]string) error {
 	b, err := json.Marshal(env)
 	if err != nil {

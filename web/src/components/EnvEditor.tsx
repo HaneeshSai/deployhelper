@@ -3,19 +3,29 @@ import { api } from '../api'
 
 type Row = { key: string; value: string }
 
-// Turns pasted .env text into rows: KEY=value lines, quotes stripped, # ignored.
-function parseDotenv(text: string): Row[] {
+// One value from a .env line, read the way dotenv and node --env-file read it: a quoted value is
+// what is inside the quotes (a comment after the closing quote is dropped), and an unquoted
+// value ends where a comment starts, so `SMS_PROVIDER=mock   # mock | msg91` is just "mock".
+// A # with no space before it stays part of the value (pa#ss), and `KEY=   # note` is empty.
+export function dotenvValue(rest: string): string {
+  const v = rest.trim()
+  const quoted = /^(["'`])([\s\S]*?)\1(\s+#.*)?\s*$/.exec(v)
+  if (quoted) {
+    return quoted[1] === '"' ? quoted[2].replace(/\\n/g, '\n') : quoted[2]
+  }
+  if (v.startsWith('#')) return ''
+  return v.replace(/\s+#.*$/, '').trim()
+}
+
+// Turns pasted .env text into rows: KEY=value lines, quotes and comments stripped.
+export function parseDotenv(text: string): Row[] {
   const rows: Row[] = []
-  for (const raw of text.split('\n')) {
+  for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim().replace(/^export\s+/, '')
     if (!line || line.startsWith('#')) continue
     const eq = line.indexOf('=')
     if (eq < 1) continue
-    let value = line.slice(eq + 1).trim()
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1)
-    }
-    rows.push({ key: line.slice(0, eq).trim(), value })
+    rows.push({ key: line.slice(0, eq).trim(), value: dotenvValue(line.slice(eq + 1)) })
   }
   return rows
 }

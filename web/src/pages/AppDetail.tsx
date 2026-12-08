@@ -12,6 +12,7 @@ import EnvEditor from '../components/EnvEditor'
 import SudoPrompt from '../components/SudoPrompt'
 import AppSettings from '../components/AppSettings'
 import DeleteAppDialog from '../components/DeleteAppDialog'
+import FolderFix, { FOLDER_NOT_EMPTY } from '../components/FolderFix'
 
 export default function AppDetail() {
   const { id } = useParams<{ id: string }>()
@@ -61,6 +62,27 @@ export default function AppDetail() {
       setBusy('')
       refresh()
     }
+  }
+
+  // Moves an app whose first clone failed into a new folder, then deploys again. Asks for
+  // the sudo password if Caddy has to follow (a published frontend) and the agent isn't root.
+  async function moveAndDeploy(workdir: string) {
+    if (!id || !app) return
+    const done = await new Promise<boolean>((resolve, reject) => {
+      api.moveFolder(id, workdir).then(() => resolve(true)).catch((err) => {
+        if (err instanceof ApiError && err.code === 'needs_root') {
+          setSudo({
+            title: `Move ${app.name} to ${workdir}`,
+            run: async (pw) => {
+              await api.moveFolder(id, workdir, pw)
+              await runDeploy()
+            },
+          })
+          resolve(false)
+        } else reject(err)
+      })
+    })
+    if (done) await runDeploy()
   }
 
   async function runSystemd() {
@@ -194,7 +216,13 @@ export default function AppDetail() {
 
       {activeJob && (
         <div style={{ marginTop: '1rem' }}>
-          <LogStream jobId={activeJob} onDone={refresh} />
+          <LogStream jobId={activeJob} onDone={refresh}>
+            {(lines, finished) =>
+              finished && !app.adoption && lines.some((l) => FOLDER_NOT_EMPTY.test(l.text)) ? (
+                <FolderFix key={activeJob} app={app} onMove={moveAndDeploy} />
+              ) : null
+            }
+          </LogStream>
         </div>
       )}
 

@@ -1,7 +1,11 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -9,8 +13,10 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	"deployhelper/agent/internal/layout"
+	"deployhelper/agent/internal/sysunit"
 )
 
 // Where apps live on disk. Each app gets <apps folder>/<name>/repo by default,
@@ -262,4 +268,124 @@ func (s *Server) handleFsMkdir(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "created folder "+full)
 	writeJSON(w, http.StatusCreated, map[string]string{"path": full})
+}
+
+// cloneTargetOK checks that a folder chosen for a new app can take a checkout: it doesn't
+// exist yet (it is created), is empty, or is already a git checkout. git refuses to clone
+// into a folder that has other files in it, so catch that when the app is created rather
+// than on its first deploy.
+func cloneTargetOK(dir, name string) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%s can't be read: %w", dir, err)
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s already has files in it and isn't a git checkout, so the repository can't be cloned there. Choose an empty folder or a new one, such as %s (it is created for you)",
+		dir, filepath.Join(dir, name))
+}
+
+// handleMoveFolder points an app that has never been checked out at another folder. It
+// exists for the first deploy into a chosen folder that turned out to have other files in
+// it: the deploy log offers a new folder inside it (created here), and the deploy runs again.
+func (s *Server) handleMoveFolder(w http.ResponseWriter, r *http.Request) {
+	a, err := s.DB.GetApp(r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, errors.New("not found"))
+		return
+	}
+	var req struct {
+		Workdir      string `json:"workdir"`
+		SudoPassword string `json:"sudoPassword"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid request body"))
+		return
+	}
+	if a.Adoption != nil {
+		writeErr(w, http.StatusConflict, errors.New("an existing project deploys in its own folder; its folder can't be changed"))
+		return
+	}
+	if _, err := os.Stat(filepath.Join(a.Workdir, ".git")); err == nil {
+		writeErr(w, http.StatusConflict, errors.New("this app's code is already checked out in "+a.Workdir+"; its folder can't be changed"))
+		return
+	}
+	dir, err := s.checkFolder(req.Workdir)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if dir == a.Workdir {
+		writeErr(w, http.StatusBadRequest, errors.New("that is the folder the app already uses"))
+		return
+	}
+	if err := cloneTargetOK(dir, a.Name); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	apps, err := s.DB.ListApps()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	for _, o := range apps {
+		if o.ID != a.ID && filepath.Clean(o.Workdir) == dir {
+			writeErr(w, http.StatusConflict, fmt.Errorf("%s is already used by the app %s", dir, o.Name))
+			return
+		}
+	}
+	// A published frontend is served from a folder inside the checkout, so Caddy has to
+	// follow the move.
+	needsCaddy := a.Site.Mode == "static" || a.Site.Mode == "combined"
+	password := ""
+	if needsCaddy {
+		var ok bool
+		if password, ok = s.sudoCheck(w, r, req.SudoPassword); !ok {
+			return
+		}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("could not create %s: %w", dir, err))
+		return
+	}
+	old := a.Workdir
+	if err := s.DB.SetAppWorkdir(a.ID, dir); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if needsCaddy {
+		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+		defer cancel()
+		if _, err := s.applyCaddy(ctx, password, ""); err != nil {
+			_ = s.DB.SetAppWorkdir(a.ID, old)
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("Caddy refused the new folder, so nothing was changed: %w", err))
+			return
+		}
+	}
+	s.audit(r, "moved app "+a.Name+" to "+dir)
+	updated, err := s.DB.GetApp(a.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	// A service written before the move still starts in the old folder (its start command
+	// then fails, for example "cd: server: No such file or directory"): point it at the new
+	// one. The deploy that follows restarts it.
+	if updated.OwnsItsUnit() && sysunit.Exists(updated.Name) {
+		if _, err := sysunit.Write(updated, s.Paths.EnvFile(updated.Name)); err != nil {
+			writeErr(w, http.StatusInternalServerError, fmt.Errorf("moved to %s, but the service couldn't be updated (press Update service): %w", dir, err))
+			return
+		}
+		if err := sysunit.Reload(r.Context()); err != nil {
+			log.Printf("reload after moving %s: %v", updated.Name, err)
+		}
+	}
+	writeJSON(w, http.StatusOK, updated)
 }

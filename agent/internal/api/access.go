@@ -189,9 +189,44 @@ func (s *Server) handleTestAccess(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, errors.New("not found"))
 		return
 	}
+	if gitauth.Method(a.AccessMethod) == gitauth.System && a.Adoption == nil {
+		// A new app on the server's own access may have been given the address its access
+		// can't use (https for an SSH key): switch it to the one that works.
+		res, used := gitauth.TestSystemAccess(r.Context(), s.Paths, a.RepoURL, a.Branch)
+		if res.OK && used != a.RepoURL {
+			if err := s.DB.SetAppAccess(a.ID, used, a.AccessMethod, "", nil); err != nil {
+				writeErr(w, http.StatusInternalServerError, err)
+				return
+			}
+			s.audit(r, "changed the repository address of "+a.Name+" to "+used)
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
 	res := gitauth.TestAccess(r.Context(), s.Paths, a.ID, gitauth.Method(a.AccessMethod),
 		a.RepoURL, a.Branch, a.AccessUser, a.AccessToken)
 	writeJSON(w, http.StatusOK, res)
+}
+
+// handleProbeAccess checks a repository before any app exists, using the git access already
+// on the server (the SSH keys and credentials of the user running the agent). The New app
+// form calls it so a repo the server can already reach needs no deploy key or token.
+func (s *Server) handleProbeAccess(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RepoURL string `json:"repoUrl"`
+		Branch  string `json:"branch"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, errors.New("invalid request"))
+		return
+	}
+	repo, err := gitauth.NormalizeRepoURL(gitauth.System, req.RepoURL)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	res, used := gitauth.TestSystemAccess(r.Context(), s.Paths, repo, strings.TrimSpace(req.Branch))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK, "message": res.Message, "repoUrl": used})
 }
 
 // ---- deploy folders ----

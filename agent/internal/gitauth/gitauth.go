@@ -243,8 +243,10 @@ func Env(p layout.Paths, appID string, method Method, tokenUser, token string) [
 func EnvWith(askPass, knownHosts, keyPath string, method Method, tokenUser, token string) []string {
 	if method == System {
 		// The server's own access: the ~/.ssh keys and credential helper of whoever runs git.
-		// Only a prompt that would hang a background deploy is switched off.
-		return []string{"GIT_TERMINAL_PROMPT=0"}
+		// Only prompts that would hang a background deploy are switched off, and a host this
+		// user has never connected to (github.com on a fresh root account) is accepted on first
+		// use instead of failing host key verification.
+		return []string{"GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new"}
 	}
 	env := []string{"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=" + askPass}
 	// -F /dev/null ignores ~/.ssh/config and /etc/ssh/ssh_config so a deploy behaves the
@@ -316,9 +318,60 @@ func TestAccess(ctx context.Context, p layout.Paths, appID string, method Method
 	return AccessResult{OK: true, Message: "Access works. The repository and branch are reachable."}
 }
 
+// AlternateRepoURL is the same repository in the other transport: the SSH address for an
+// https one and the https address for an SSH one. It is "" when there is none.
+func AlternateRepoURL(raw string) string {
+	ref, err := parseRepo(raw)
+	if err != nil {
+		return ""
+	}
+	switch ref.scheme {
+	case "https", "http":
+		u, _ := NormalizeRepoURL(SSH, raw)
+		return u
+	case "ssh":
+		return fmt.Sprintf("https://%s/%s", ref.host, withGitSuffix(ref.path))
+	}
+	return ""
+}
+
+// TestSystemAccess checks a repository with the server's own git access. A server whose
+// GitHub access is an SSH key can't read an https address (git asks for a username), and
+// one with a stored https login can't use an SSH address, so when the address given fails
+// the other form is tried too. It returns the address that worked, or the one given.
+func TestSystemAccess(ctx context.Context, p layout.Paths, repoURL, branch string) (AccessResult, string) {
+	first := TestAccess(ctx, p, "", System, repoURL, branch, "", "")
+	if first.OK {
+		return first, repoURL
+	}
+	alt := AlternateRepoURL(repoURL)
+	if alt == "" || alt == repoURL {
+		return first, repoURL
+	}
+	second := TestAccess(ctx, p, "", System, alt, branch, "", "")
+	if second.OK {
+		second.Message = "Access works over " + alt + ", so that address will be used."
+		return second, alt
+	}
+	// Both failed: the SSH attempt says more about a server that pulls with a key.
+	if strings.HasPrefix(alt, "git@") || strings.HasPrefix(alt, "ssh://") {
+		return second, repoURL
+	}
+	return first, repoURL
+}
+
 // explain turns git/ssh errors into something a person can act on.
 func explain(method Method, out string) string {
 	low := strings.ToLower(out)
+	if method == System {
+		switch {
+		case strings.Contains(low, "permission denied (publickey"):
+			return "GitHub refused the SSH key of the user deployhelper runs git as (root, keys in /root/.ssh). If you pull as another user, that user's key isn't used: add a key for root (or a deploy key) to the repository."
+		case strings.Contains(low, "could not read username"), strings.Contains(low, "authentication failed"),
+			strings.Contains(low, "terminal prompts disabled"):
+			return "This server has no saved https login for that host, and its SSH key didn't work either."
+		}
+	}
 	switch {
 	case strings.Contains(low, "permission denied (publickey"):
 		return "The server rejected this deploy key. Add the public key to the repository (GitHub: Settings → Deploy keys → Add deploy key), then test again."

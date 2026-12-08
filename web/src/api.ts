@@ -255,6 +255,8 @@ export const api = {
     request<DeployKey>(`/api/apps/${id}/access/key`, { method: 'POST' }),
   testAccess: (id: string) =>
     request<{ ok: boolean; message: string }>(`/api/apps/${id}/access/test`, { method: 'POST' }),
+  probeAccess: (repoUrl: string, branch: string) =>
+    request<{ ok: boolean; message: string; repoUrl: string }>('/api/access/probe', { method: 'POST', body: JSON.stringify({ repoUrl, branch }) }),
   createApp: (body: CreateAppBody) =>
     request<App>('/api/apps', { method: 'POST', body: JSON.stringify(body) }),
   updateApp: (id: string, body: UpdateAppBody, sudoPassword?: string) =>
@@ -283,6 +285,8 @@ export const api = {
   appStatus: (id: string) => request<{ status: string; installed: boolean }>(`/api/apps/${id}/status`),
   serviceAction: (id: string, action: ServiceAction, sudoPassword?: string) =>
     request<{ status: string }>(`/api/apps/${id}/service/${action}`, post(sudoPassword ? { sudoPassword } : undefined)),
+  moveFolder: (id: string, workdir: string, sudoPassword?: string) =>
+    request<App>(`/api/apps/${id}/folder`, { method: 'POST', body: JSON.stringify({ workdir, sudoPassword }) }),
   deployLogs: (id: string) => request<DeployLog[]>(`/api/apps/${id}/logs`),
   journal: (id: string) => request<{ log: string }>(`/api/apps/${id}/journal`),
 }

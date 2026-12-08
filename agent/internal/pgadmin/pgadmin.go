@@ -312,6 +312,16 @@ func (m *Manager) Provision(ctx context.Context, name string) (*Credentials, err
 		_ = m.exec(ctx, "", "DROP ROLE "+pgx.Identifier{name}.Sanitize())
 		return nil, err
 	}
+	// Owning the database isn't enough to create tables in it: the public schema is copied
+	// from template1, and on many servers it belongs to postgres with CREATE taken away from
+	// everyone else (servers hardened that way, or upgraded from an older PostgreSQL). Then
+	// the app's first migration fails with "permission denied for schema public". Hand the
+	// schema to the app's user too, so the database is fully its own.
+	if err := m.exec(ctx, name, "ALTER SCHEMA public OWNER TO "+pgx.Identifier{name}.Sanitize()); err != nil {
+		_ = m.exec(ctx, "", "DROP DATABASE "+pgx.Identifier{name}.Sanitize())
+		_ = m.exec(ctx, "", "DROP ROLE "+pgx.Identifier{name}.Sanitize())
+		return nil, fmt.Errorf("could not give %s the public schema: %w", name, err)
+	}
 	port := strconv.Itoa(int(m.cfg.Port))
 	u := url.URL{
 		Scheme: "postgres",

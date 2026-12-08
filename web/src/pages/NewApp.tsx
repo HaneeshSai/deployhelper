@@ -30,6 +30,11 @@ export default function NewApp() {
   const [startCmd, setStartCmd] = useState(adopting ? '' : RUNTIME_PRESETS.node.startCmd)
   const [port, setPort] = useState(3000)
   const [error, setError] = useState('')
+  // "Check access" tries the repo with the git access already on the server. If that works there
+  // is nothing to set up, so the deploy key / token choices stay out of the way.
+  const [probe, setProbe] = useState<{ ok: boolean; message: string } | null>(null)
+  const [probing, setProbing] = useState(false)
+  const [otherMethod, setOtherMethod] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
@@ -43,6 +48,24 @@ export default function NewApp() {
       setInstallCmd(preset.installCmd)
       setBuildCmd(preset.buildCmd)
       setStartCmd(preset.startCmd)
+    }
+  }
+
+  async function checkAccess() {
+    setProbing(true)
+    setProbe(null)
+    setOtherMethod(false)
+    try {
+      const res = await api.probeAccess(repoUrl, branch)
+      setProbe(res)
+      if (res.ok) {
+        setAccessMethod('system')
+        if (res.repoUrl) setRepoUrl(res.repoUrl)
+      }
+    } catch (err) {
+      setProbe({ ok: false, message: (err as Error).message })
+    } finally {
+      setProbing(false)
     }
   }
 
@@ -105,7 +128,10 @@ export default function NewApp() {
           Repository URL
           <input
             value={repoUrl}
-            onChange={(e) => setRepoUrl(e.target.value)}
+            onChange={(e) => {
+              setRepoUrl(e.target.value)
+              setProbe(null)
+            }}
             required
             placeholder={accessMethod === 'token' ? 'https://github.com/you/repo' : 'git@github.com:you/repo.git'}
           />
@@ -115,7 +141,26 @@ export default function NewApp() {
         </label>
         <div className="field">
           <span className="field-label">Repository access</span>
-          <AccessMethodPicker value={accessMethod} onChange={setAccessMethod} />
+          <div className="row" style={{ marginBottom: 0 }}>
+            <button type="button" className="ghost" onClick={checkAccess} disabled={probing || !repoUrl.trim()}>
+              {probing ? 'Checking…' : 'Check access'}
+            </button>
+            <span className="hint">Tries this repository with the git access already on this server.</span>
+          </div>
+          {probe?.ok && (
+            <p className="callout">
+              {probe.message} Using the git access already on this server, so there is no deploy key or token to set up.{' '}
+              <button type="button" className="ghost" onClick={() => setOtherMethod((v) => !v)}>
+                {otherMethod ? 'Hide other methods' : 'Use a different method'}
+              </button>
+            </p>
+          )}
+          {probe && !probe.ok && (
+            <p className="error">
+              {probe.message} Pick another way to give the server access below.
+            </p>
+          )}
+          {(!probe?.ok || otherMethod) && <AccessMethodPicker value={accessMethod} onChange={setAccessMethod} />}
           {accessMethod === 'ssh' && (
             <p className="callout">
               After you create the app, its public key appears on the next screen. Add it to your

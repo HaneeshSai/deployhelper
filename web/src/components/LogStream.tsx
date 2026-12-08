@@ -1,8 +1,17 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { wsUrl } from '../api'
 import type { WsLine } from '../types'
 
-export default function LogStream({ jobId, onDone }: { jobId: string; onDone?: () => void }) {
+export default function LogStream({
+  jobId,
+  onDone,
+  children,
+}: {
+  jobId: string
+  onDone?: () => void
+  // Rendered under the log, given its lines, so a page can offer a fix next to an error.
+  children?: (lines: WsLine[], finished: boolean) => ReactNode
+}) {
   const [lines, setLines] = useState<WsLine[]>([])
   const [finished, setFinished] = useState(false)
   const boxRef = useRef<HTMLDivElement>(null)
@@ -43,6 +52,7 @@ export default function LogStream({ jobId, onDone }: { jobId: string; onDone?: (
         ))}
         {lines.length === 0 && <div className="log-line log-system">waiting for output…</div>}
       </div>
+      {children?.(lines, finished)}
     </div>
   )
 }

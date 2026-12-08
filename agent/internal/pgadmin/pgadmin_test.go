@@ -99,7 +99,16 @@ func TestBootstrapEnforcesPasswordsAndManagesDatabases(t *testing.T) {
 	if err != nil || st.Version == "" {
 		t.Fatalf("status: %v %+v", err, st)
 	}
-	_ = superURL
+	// Harden template1 the way many servers are (public owned by the superuser, CREATE taken
+	// from everyone): an app database copied from it must still let its own user migrate.
+	tpl, err := pgx.Connect(ctx, strings.Replace(superURL, "/postgres?", "/template1?", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tpl.Exec(ctx, "ALTER SCHEMA public OWNER TO dh_test; REVOKE ALL ON SCHEMA public FROM PUBLIC"); err != nil {
+		t.Fatal(err)
+	}
+	tpl.Close(ctx)
 
 	// One-click app database.
 	creds, err := m.Provision(ctx, "shop")

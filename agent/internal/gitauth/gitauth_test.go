@@ -226,8 +226,12 @@ func TestTheServersOwnAccessKeepsRootsCredentialsAndHelpers(t *testing.T) {
 		t.Fatal("system must be a valid method and unknown ones must not be")
 	}
 	env := Env(paths(t), "app-1", System, "", "")
-	if len(env) != 1 || env[0] != "GIT_TERMINAL_PROMPT=0" {
-		t.Errorf("the server's own access must not be isolated or given an askpass/ssh override: %v", env)
+	// Root's own keys, ~/.ssh/config and agent stay in use: no askpass, no -F /dev/null, no
+	// key of deployhelper's. Only prompts are off and a first-seen host key is accepted.
+	joined := strings.Join(env, "\n")
+	if len(env) != 2 || env[0] != "GIT_TERMINAL_PROMPT=0" || !strings.Contains(joined, "StrictHostKeyChecking=accept-new") ||
+		strings.Contains(joined, "ASKPASS") || strings.Contains(joined, "/dev/null") || strings.Contains(joined, "IdentitiesOnly") || strings.Contains(joined, " -i ") {
+		t.Errorf("the server's own access must not be isolated or given deployhelper's credentials: %v", env)
 	}
 	// no credential helper is switched off, and a URL is not rewritten
 	if GitPrefix(System) != "git" || GitPrefix(SSH) != "git "+NoCredentialHelper || GitPrefix(None) != "git "+NoCredentialHelper {
@@ -236,6 +240,21 @@ func TestTheServersOwnAccessKeepsRootsCredentialsAndHelpers(t *testing.T) {
 	for _, raw := range []string{"git@github.com:acme/app.git", "https://github.com/acme/app.git"} {
 		if got, err := NormalizeRepoURL(System, raw); err != nil || got != raw {
 			t.Errorf("NormalizeRepoURL(system, %q) = %q, %v", raw, got, err)
+		}
+	}
+}
+
+func TestAlternateRepoURL(t *testing.T) {
+	cases := map[string]string{
+		"https://github.com/you/repo":       "git@github.com:you/repo.git",
+		"https://github.com/you/repo.git":   "git@github.com:you/repo.git",
+		"git@github.com:you/repo.git":       "https://github.com/you/repo.git",
+		"ssh://git@github.com/you/repo.git": "https://github.com/you/repo.git",
+		"-bad":                              "",
+	}
+	for in, want := range cases {
+		if got := AlternateRepoURL(in); got != want {
+			t.Errorf("AlternateRepoURL(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

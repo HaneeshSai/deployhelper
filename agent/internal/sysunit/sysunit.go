@@ -105,6 +105,18 @@ func EnableAndStart(ctx context.Context, a *db.App) (string, error) {
 	return out.String(), nil
 }
 
+// Reload makes systemd read rewritten unit files. The service keeps running until it is
+// restarted (a deploy restarts it).
+func Reload(ctx context.Context) error {
+	if !systemctlAvailable() {
+		return nil
+	}
+	if out, err := exec.CommandContext(ctx, "systemctl", "daemon-reload").CombinedOutput(); err != nil {
+		return fmt.Errorf("systemctl daemon-reload: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 func Status(ctx context.Context, appName string) (string, error) {
 	if !systemctlAvailable() {
 		return "unknown (dev mode, no systemd)", nil
