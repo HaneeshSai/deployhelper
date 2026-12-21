@@ -1,43 +1,26 @@
 import type { Metadata } from 'next'
-import { Space_Grotesk, DM_Sans, JetBrains_Mono } from 'next/font/google'
+import { Unbounded, Figtree, Geist_Mono } from 'next/font/google'
 import './globals.css'
 
-const spaceGrotesk = Space_Grotesk({
-  subsets: ['latin'],
-  variable: '--font-heading',
-  weight: ['400', '500', '600', '700'],
-  display: 'swap',
-})
-
-const dmSans = DM_Sans({
-  subsets: ['latin'],
-  variable: '--font-body',
-  weight: ['300', '400', '500'],
-  display: 'swap',
-})
-
-const jetbrainsMono = JetBrains_Mono({
-  subsets: ['latin'],
-  variable: '--font-code',
-  weight: ['400', '500'],
-  display: 'swap',
-})
+const unbounded = Unbounded({ subsets: ['latin'], variable: '--font-heading', display: 'swap' })
+const figtree = Figtree({ subsets: ['latin'], variable: '--font-body', display: 'swap' })
+const geistMono = Geist_Mono({ subsets: ['latin'], variable: '--font-code', display: 'swap' })
 
 export const metadata: Metadata = {
   title: {
-    default: 'deployhelper — Deploy to any VPS, without the SSH ritual.',
+    default: "deployhelper: push your code, it's live on your own server",
     template: '%s · deployhelper',
   },
   description:
-    'A self-hosted deploy panel for cheap VPS boxes. Install runtimes, generate systemd services, link domains and auto-deploy on push — no Docker.',
+    'A free, open source deploy panel for your own VPS. Frontends, backends, domains, HTTPS and PostgreSQL from one dashboard, deployed on every push. No Docker.',
   metadataBase: new URL('https://deployhelper.haneesh.site'),
   openGraph: {
-    title: 'deployhelper — Your VPS, deployed like a platform.',
+    title: "Push your code. It's live.",
     description:
-      'Install runtimes, generate systemd services, link domains, manage Postgres and auto-deploy on push. No Docker.',
+      'A free, open source deploy panel for your own VPS. Frontends, backends, domains, HTTPS and PostgreSQL. No Docker.',
     url: '/',
     siteName: 'deployhelper',
-    images: [{ url: '/og.png', width: 1200, height: 630, alt: 'The deployhelper console streaming a live deploy' }],
+    images: [{ url: '/og.png', width: 1200, height: 630, alt: 'The deployhelper console after a deploy' }],
     type: 'website',
   },
   twitter: { card: 'summary_large_image', images: ['/og.png'] },
@@ -47,7 +30,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html
       lang="en"
-      className={`${spaceGrotesk.variable} ${dmSans.variable} ${jetbrainsMono.variable}`}
+      className={`${unbounded.variable} ${figtree.variable} ${geistMono.variable}`}
     >
       <body className="bg-cream text-ink font-sans antialiased">{children}</body>
     </html>

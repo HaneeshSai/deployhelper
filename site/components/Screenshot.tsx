@@ -1,36 +1,33 @@
 interface ScreenshotProps {
-  src: string
+  /** File name in public/screens, without .webp. Every screen is 2160 x 1350. */
+  name: string
   alt: string
-  width: number
-  height: number
-  url?: string
+  path?: string
   className?: string
-  priority?: boolean
 }
 
-// A real console screenshot inside a light browser frame.
-export function Screenshot({ src, alt, width, height, url = '127.0.0.1:8099', className = '', priority = false }: ScreenshotProps) {
+// A real console screenshot in a browser frame. On phones it zooms past the console's sidebar
+// so the text stays readable.
+export function Screenshot({ name, alt, path = '', className = '' }: ScreenshotProps) {
   return (
-    <figure
-      className={`border border-warm-line bg-white shadow-[0_24px_60px_-28px_rgba(28,25,23,0.25)] overflow-hidden ${className}`}
-    >
-      <div className="flex items-center gap-3 px-4 py-2.5 border-b border-warm-line bg-warm-section">
-        <div className="flex items-center gap-1.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-warm-line" />
-          <span className="w-2.5 h-2.5 rounded-full bg-warm-line" />
-          <span className="w-2.5 h-2.5 rounded-full bg-warm-line" />
-        </div>
-        <span className="font-mono text-[11px] text-warm-subtle truncate">{url}</span>
+    <figure className={`overflow-hidden rounded-[1.25rem] bg-white shadow-[0_30px_60px_-30px_rgba(17,17,16,0.5)] ring-1 ring-ink/10 ${className}`}>
+      <div className="flex items-center gap-3 border-b border-ink/10 bg-cream px-4 py-3">
+        <span className="flex gap-1.5" aria-hidden="true">
+          <span className="h-2.5 w-2.5 rounded-full bg-tangerine" />
+          <span className="h-2.5 w-2.5 rounded-full bg-butter" />
+          <span className="h-2.5 w-2.5 rounded-full bg-green" />
+        </span>
+        <span className="truncate font-mono text-[12px] text-muted">localhost:8099{path}</span>
       </div>
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
-        src={src}
+        src={`/screens/${name}.webp`}
         alt={alt}
-        width={width}
-        height={height}
-        loading={priority ? 'eager' : 'lazy'}
+        width={2160}
+        height={1350}
+        loading="lazy"
         decoding="async"
-        className="block w-full h-auto"
+        className="ml-[-34%] block h-auto w-[205%] max-w-none sm:ml-0 sm:w-full"
       />
     </figure>
   )

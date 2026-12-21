@@ -1,66 +1,197 @@
 @import "tailwindcss";
 
 @theme inline {
-  --font-sans: var(--font-body);
-  --font-serif: var(--font-heading);
-  --font-mono: var(--font-code);
+  --font-display: var(--font-heading), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-body), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-code), ui-monospace, monospace;
+}
 
-  --color-cream: #fafaf9;
-  --color-ink: #1c1917;
-  --color-warm-muted: #78716c;
-  --color-warm-subtle: #a8a29e;
-  --color-warm-line: #e7e5e4;
-  --color-warm-section: #f3f2ef;
-  --color-accent: #4f46e5;
+@theme {
+  --color-cream: #f6f2ea;
+  --color-cream-2: #ede6d8;
+  --color-card: #ffffff;
+  --color-ink: #111110;
+  --color-ink-2: #3b3a36;
+  --color-muted: #66635b;
+
+  /* deployhelper's own colours; the indigo is the console's accent */
+  --color-indigo: #5b5bf0;
+  --color-night: #1a1446;
+
+  --color-lime: #d4f36b;
+  --color-green: #1dba7e;
+  --color-lilac: #c9b8ff;
+  --color-tangerine: #ff8a4c;
+  --color-butter: #ffd84a;
+  --color-mint: #a6ebc9;
+  --color-sky: #a4d8ff;
+  --color-pink: #ffb8d6;
+
+  /* Used by the parked sign-in pages in app/_auth */
+  --color-warm-muted: #66635b;
+  --color-warm-subtle: #8a877f;
+  --color-warm-line: #e2dacb;
+  --color-accent: #5b5bf0;
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  --animate-float: float 6s ease-in-out infinite;
+  --animate-marquee: marquee 32s linear infinite;
+  @keyframes float {
+    0%, 100% { transform: translateY(0) rotate(var(--r, 0deg)); }
+    50% { transform: translateY(-10px) rotate(var(--r, 0deg)); }
+  }
+  @keyframes marquee {
+    to { transform: translateX(-50%); }
+  }
 }
 
 @layer base {
   html {
-    background-color: #fafaf9;
-    color: #1c1917;
+    color-scheme: light;
+    background-color: var(--color-cream);
+    color: var(--color-ink);
+    scroll-padding-top: 6rem;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
+  /* Sized in rem, so big monitors scale the whole layout up. */
+  @media (min-width: 1680px) { html { font-size: 17px; } }
+  @media (min-width: 1920px) { html { font-size: 18px; } }
+  @media (min-width: 2400px) { html { font-size: 21px; } }
+  @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
 
-  ::selection {
-    background-color: #4f46e515;
-    color: #1c1917;
+  body { overflow-x: clip; }
+  h1, h2 {
+    font-family: var(--font-heading), system-ui, sans-serif;
+    font-weight: 600;
+    letter-spacing: -0.035em;
+    line-height: 1.02;
+    text-wrap: balance;
   }
-
-  ::-webkit-scrollbar { width: 5px; }
-  ::-webkit-scrollbar-track { background: #fafaf9; }
-  ::-webkit-scrollbar-thumb { background: #e7e5e4; }
-  ::-webkit-scrollbar-thumb:hover { background: #d6d3d1; }
+  h3 { text-wrap: balance; }
+  button:not(:disabled) { cursor: pointer; }
+  ::selection { background: var(--color-lime); color: var(--color-ink); }
+  :focus-visible { outline: 2.5px solid var(--color-indigo); outline-offset: 3px; }
 }
 
-@layer utilities {
-  .heading-display {
-    font-family: var(--font-heading);
-    font-weight: 700;
-    line-height: 0.95;
-    letter-spacing: -0.03em;
+@layer components {
+  .container-x {
+    width: 100%;
+    max-width: 84rem;
+    margin-inline: auto;
+    padding-inline: clamp(1.125rem, 4vw, 3rem);
   }
 
-  .heading-upright {
-    font-family: var(--font-heading);
+  /* Hand-drawn highlighter behind a word */
+  .marker { position: relative; z-index: 0; white-space: nowrap; }
+  .marker::before {
+    content: "";
+    position: absolute;
+    inset: 0.52em -0.12em 0.02em -0.1em;
+    background: var(--color-lime);
+    border-radius: 0.2em 0.5em 0.3em 0.6em;
+    transform: rotate(-1.2deg);
+    z-index: -1;
+  }
+
+  .dots {
+    background-image: radial-gradient(rgb(17 17 16 / 0.16) 1px, transparent 1.3px);
+    background-size: 18px 18px;
+  }
+  .dots-light {
+    background-image: radial-gradient(rgb(255 255 255 / 0.12) 1px, transparent 1.3px);
+    background-size: 18px 18px;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 2.875rem;
+    padding-inline: 1.375rem;
+    border-radius: 999px;
+    font-size: 0.9375rem;
     font-weight: 600;
-    line-height: 0.97;
-    letter-spacing: -0.02em;
+    white-space: nowrap;
+    transition: background-color 0.3s, color 0.3s, box-shadow 0.3s;
   }
+  .pill-ink { background: var(--color-ink); color: var(--color-cream); }
+  .pill-ink:hover { background: var(--color-indigo); color: #fff; }
+  .pill-outline { background: rgb(255 255 255 / 0.6); box-shadow: inset 0 0 0 1px rgb(17 17 16 / 0.15); }
+  .pill-outline:hover { background: #fff; box-shadow: inset 0 0 0 1px rgb(17 17 16 / 0.4); }
 
+  /* Chunky keys you can press */
+  .keycap {
+    --face: var(--color-lime);
+    --side: #a9c74a;
+    --depth: 0.7rem;
+    display: inline-block;
+    padding-bottom: var(--depth);
+    border-radius: 1.4rem;
+    background: var(--side);
+    color: var(--color-ink);
+    user-select: none;
+    touch-action: manipulation;
+  }
+  .keycap-top {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 5rem;
+    padding: 0 1.6rem;
+    border-radius: inherit;
+    background: var(--face);
+    box-shadow: inset 0 0.16rem 0 rgb(255 255 255 / 0.35);
+    font-family: var(--font-heading), system-ui, sans-serif;
+    font-size: 1.35rem;
+    font-weight: 600;
+    letter-spacing: -0.04em;
+    transition: transform 0.16s var(--ease-spring);
+  }
+  .keycap:hover .keycap-top { transform: translateY(0.16rem); }
+  .keycap:active .keycap-top { transform: translateY(var(--depth)); transition-duration: 0.04s; }
+  .keycap.is-down .keycap-top { transform: translateY(calc(var(--depth) - 0.1rem)); }
+  .keycap-indigo { --face: var(--color-indigo); --side: #3527a8; color: #fff; }
+  .keycap-ink { --face: #2b2a27; --side: #0b0b0a; color: var(--color-cream); }
+  .keycap-card { --face: #fff; --side: #d3cab8; }
+  .keycap-small { --depth: 0.4rem; border-radius: 1rem; }
+  .keycap-small .keycap-top { min-height: 2.9rem; padding: 0 1.15rem; font-size: 0.9rem; }
+
+  .demo-pop { animation: demo-pop 0.5s var(--ease-spring); }
+  .demo-line { animation: demo-line 0.35s var(--ease-out-expo); }
+  .demo-wipe { animation: demo-wipe 0.7s var(--ease-out-expo); }
+  .demo-drop { animation: demo-drop 0.6s var(--ease-spring); }
+
+  [data-reveal] {
+    transition: opacity 0.9s var(--ease-out-expo), translate 0.9s var(--ease-out-expo);
+    transition-delay: var(--reveal-delay, 0ms);
+  }
+  [data-reveal].is-waiting { opacity: 0; translate: 0 18px; }
+}
+
+@keyframes demo-pop { from { transform: scale(0.7); } }
+@keyframes demo-line { from { transform: translateX(-0.8rem); opacity: 0; } }
+@keyframes demo-wipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
+@keyframes demo-drop { from { transform: translateY(-1rem) scale(0.985); opacity: 0.3; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Shared by the parked sign-in pages */
+@layer utilities {
   .label-small {
     font-family: var(--font-code);
     font-size: 0.65rem;
     letter-spacing: 0.12em;
     text-transform: uppercase;
     color: #a8a29e;
-  }
-
-  .row-hover {
-    transition: background-color 0.12s ease;
-  }
-  .row-hover:hover {
-    background-color: #f3f2ef;
   }
 
   .btn-primary {
@@ -74,46 +205,6 @@
     gap: 0.5rem;
     transition: background-color 0.15s ease;
     letter-spacing: 0.005em;
-  }
-  .btn-primary:hover {
-    background-color: #4f46e5;
-  }
-
-  .btn-ghost {
-    border: 1px solid #e7e5e4;
-    color: #1c1917;
-    font-size: 0.8125rem;
-    font-weight: 500;
-    padding: 0.625rem 1.25rem;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.5rem;
-    transition: border-color 0.15s ease;
-    letter-spacing: 0.005em;
-  }
-  .btn-ghost:hover {
-    border-color: #1c1917;
-  }
-
-  .code-block {
-    background: #0d1117;
-    border: 1px solid #21262d;
-    overflow-x: auto;
-    font-family: var(--font-code), ui-monospace, monospace;
-    font-size: 0.8125rem;
-    line-height: 1.75;
-    color: #e6edf3;
-  }
-
-  .section-number {
-    font-family: var(--font-heading);
-    font-weight: 700;
-    color: #292524;
-    font-size: clamp(4rem, 12vw, 10rem);
-    line-height: 1;
-    letter-spacing: -0.05em;
-    user-select: none;
-    pointer-events: none;
   }
 }
 
